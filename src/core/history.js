@@ -1,4 +1,4 @@
-import { clone, pour, validBoard, integer, same, won } from './game.js';
+import { clone, pour, validBoard, integer, same, won, validLegacyParams } from './game.js';
 
 export function start({ initial, params, seed, generatorVersion }) {
     return { initial, params, seed, generatorVersion, board: clone(initial), history: [] };
@@ -30,7 +30,8 @@ export function restart(game) {
 
 export function validGame(game) {
     if (!game || !validBoard(game.initial, game.params, true) || won(game.initial, game.params.layers) ||
-        !integer(game.seed, 0, 0xffffffff) || !integer(game.generatorVersion, 1, Number.MAX_SAFE_INTEGER) ||
+        !integer(game.seed, 0, 0xffffffff) || !integer(game.generatorVersion, 1, 2) ||
+        (game.generatorVersion === 1 && !validLegacyParams(game.params)) ||
         !Array.isArray(game.history) || !validBoard(game.board, game.params)) return false;
     let board = game.initial;
     for (const record of game.history) {

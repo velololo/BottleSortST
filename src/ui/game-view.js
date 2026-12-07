@@ -9,6 +9,7 @@ import { bottle } from './bottles.js';
 import { button, el } from './dom.js';
 import { translate } from './i18n.js';
 import { customUsable } from './palettes.js';
+import { paintOptions, selectionDefaults, themeDefaults } from '../ui-options.js';
 import { settingsView } from './settings-view.js';
 
 export function createGameView({ handle, locale = () => navigator.language, restoreFocus = trigger => trigger?.focus() } = {}) {
@@ -16,9 +17,12 @@ export function createGameView({ handle, locale = () => navigator.language, rest
     const { keys, imageKey } = profileStorage(handle);
     const store = localStore(() => localStorage, keys);
     let game, settings, notice = '', status = '', selected = -1;
-    let page = 'board', tab = 'game', trigger, worker, workerClient, workerTimer, animation, confirmAction, imageUrl;
-    let memoryImage;
-    let imageBusy = false, isolated = false, conflict = false, renderVersion = 0, imageRequest = 0;
+    let page = 'board', tab = 'game', trigger, worker, workerClient, workerTimer, animation, confirmAction;
+    const assets = {
+        visual: { key: 'imageId', css: 'image', request: 0 },
+        selection: { key: 'selectionImageId', css: 'selection-image', request: 0 },
+    };
+    let imageBusy = false, isolated = false, conflict = false, renderVersion = 0;
     let cells = [], lastBoard, lastRenderVersion = -1, lastLanguage;
     const t = key => translate(settings?.visual.language === 'auto' ? locale() : settings?.visual.language, key);
     const host = el('div', { id: 'bsort-root' });
@@ -94,8 +98,7 @@ export function createGameView({ handle, locale = () => navigator.language, rest
     }, events);
 
     function read() {
-        memoryImage = undefined;
-        swapImage(null, false);
+        clearImages(true);
         const savedGame = store.read('game'), savedSettings = store.read('settings');
         game = savedGame.value;
         settings = savedSettings.value;
@@ -128,7 +131,7 @@ export function createGameView({ handle, locale = () => navigator.language, rest
         selected = -1;
         status = '';
         showBoard();
-        void refreshImage();
+        refreshImages();
     }
     function paintNotice() {
         const content = conflict ? 'conflict' : isolated ? 'isolated' : notice;
@@ -175,7 +178,11 @@ export function createGameView({ handle, locale = () => navigator.language, rest
         dialog.style.setProperty('--bsort-fit', v.fit);
         dialog.style.setProperty('--bsort-shade', v.shade >= 0 ? '#fff' : '#091317');
         dialog.style.setProperty('--bsort-shade-opacity', String(Math.abs(v.shade) / 100));
-        dialog.style.setProperty('--bsort-image', imageUrl && v.background === 'image' ? `url("${imageUrl}")` : 'none');
+        paintOptions(host, settings);
+        for (const [kind, asset] of Object.entries(assets)) {
+            const active = kind === 'visual' ? v.background === 'image' : settings.selection.enabled;
+            dialog.style.setProperty('--bsort-' + asset.css, asset.url && active ? `url("${asset.url}")` : 'none');
+        }
     }
     function updateBoard() {
         paintChrome();
@@ -294,12 +301,12 @@ export function createGameView({ handle, locale = () => navigator.language, rest
         const params = imported?.params ?? { ...settings.generation };
         function generate() {
             const seed = imported?.seed ?? newSeed();
-            runWorker(params, seed, !imported);
+            runWorker(params, seed, !imported, imported?.version ?? generatorVersion);
         }
         if (game?.history.length && !won(game.board, game.params.layers)) ask('confirmNew', generate);
         else generate();
     }
-    function runWorker(params, seed, retry) {
+    function runWorker(params, seed, retry, version) {
         status = 'loading';
         const fail = () => {
             cancelWorker();
@@ -319,7 +326,7 @@ export function createGameView({ handle, locale = () => navigator.language, rest
                 worker.onerror = null;
                 worker = null;
                 if (retry && game && same(data.level.initial, game.initial)) {
-                    runWorker(params, (seed + 1) >>> 0, false);
+                    runWorker(params, (seed + 1) >>> 0, false, version);
                     return;
                 }
                 game = start(data.level);
@@ -329,7 +336,7 @@ export function createGameView({ handle, locale = () => navigator.language, rest
                 showBoard();
                 if (dialog.open) exit.focus();
             };
-            worker.postMessage({ params, seed });
+            worker.postMessage({ params, seed, version });
             setStatus('loading');
             paintChrome();
             if (page === 'board') updateBoard();
@@ -338,7 +345,7 @@ export function createGameView({ handle, locale = () => navigator.language, rest
         }
     }
     function currentCode() {
-        return game?.generatorVersion === generatorVersion ? codeOf(game.params, game.seed) : '';
+        return game ? codeOf(game.params, game.seed, game.generatorVersion) : '';
     }
     function showBoard() {
         page = 'board';
@@ -357,8 +364,9 @@ export function createGameView({ handle, locale = () => navigator.language, rest
                 main.scrollTop = 0;
             },
             changeGeneration(key, value) {
-                if (key === 'total') settings.generation.empty = value - settings.generation.colors;
-                else settings.generation[key] = value;
+                const params = settings.generation;
+                if (key === 'total') params.empty = value - params.filled;
+                else params[key] = value;
                 save('settings');
             },
             changeVisual(key, value, redraw) {
@@ -367,7 +375,7 @@ export function createGameView({ handle, locale = () => navigator.language, rest
                 renderVersion++;
                 paintVisual();
                 save('settings');
-                if (key === 'background' && value === 'image' && !imageUrl) void refreshImage();
+                if (key === 'background' && value === 'image' && !assets.visual.url) void refreshImage('visual');
                 paletteStatus();
                 if (redraw) {
                     showSettings();
@@ -380,15 +388,32 @@ export function createGameView({ handle, locale = () => navigator.language, rest
                 if (!parsed) setStatus('invalidCode');
                 else requestLevel(parsed);
             },
-            uploadImage: file => changeImage(file),
-            deleteImage: () => changeImage(null),
+            changeOption(group, changes) {
+                cancelEffect();
+                Object.assign(settings[group], changes);
+                paintVisual();
+                save('settings');
+            },
+            resetOption(group) {
+                if (group === 'selection') {
+                    const id = settings.selection.selectionImageId;
+                    resetImage('selection');
+                    settings.selection = { ...selectionDefaults };
+                    if (save('settings') && id) void removeImage(id);
+                } else {
+                    settings.theme = { ...themeDefaults };
+                    save('settings');
+                }
+                showSettings('bsort-tab-' + tab);
+            },
+            uploadImage: (file, group) => changeImage(file, group),
+            deleteImage: group => changeImage(null, group),
             reset() {
                 const { imageId, background } = settings.visual;
-                memoryImage = undefined;
-                imageRequest++;
+                resetImage('visual');
                 settings.visual = { ...appearance, language: settings.visual.language, colors: [] };
                 renderVersion++;
-                swapImage(null);
+                paintVisual();
                 if (save('settings') && (imageId || background === 'image')) void removeImage(imageId);
                 status = '';
                 showSettings();
@@ -421,36 +446,51 @@ export function createGameView({ handle, locale = () => navigator.language, rest
         }
         gear.focus();
     }
-    function swapImage(blob, update = true) {
-        if (imageUrl) URL.revokeObjectURL(imageUrl);
-        imageUrl = blob ? URL.createObjectURL(blob) : null;
-        if (update) paintVisual();
+    function setImage(asset, blob) {
+        if (asset.url) URL.revokeObjectURL(asset.url);
+        asset.url = blob ? URL.createObjectURL(blob) : null;
     }
-    async function refreshImage() {
-        if (settings.visual.background !== 'image') return;
-        const request = ++imageRequest;
+    function resetImage(kind, clearMemory = true) {
+        const asset = assets[kind];
+        asset.request++;
+        if (clearMemory) asset.memory = undefined;
+        setImage(asset, null);
+    }
+    function clearImages(clearMemory) {
+        for (const kind of Object.keys(assets)) resetImage(kind, clearMemory);
+    }
+    async function refreshImage(kind) {
+        const asset = assets[kind];
+        const id = settings[kind][asset.key];
+        if (kind === 'visual' ? settings.visual.background !== 'image' : !id && !asset.memory) return;
+        const request = ++asset.request;
         try {
-            const blob = memoryImage !== undefined ? memoryImage : await getImage(imageKey(settings.visual.imageId));
-            if (request === imageRequest && dialog.open) {
-                swapImage(blob);
+            const blob = asset.memory !== undefined ? asset.memory : await getImage(imageKey(id));
+            if (request === asset.request && dialog.open) {
+                setImage(asset, blob);
+                paintVisual();
                 if (!blob) setNotice('imageError');
                 else if (notice === 'imageError') setNotice('');
             }
         } catch {
-            if (request === imageRequest && dialog.open) setNotice('imageError');
+            if (request === asset.request && dialog.open) setNotice('imageError');
         }
     }
-    async function changeImage(file) {
+    function refreshImages() {
+        for (const kind of Object.keys(assets)) void refreshImage(kind);
+    }
+    async function changeImage(file, kind = 'visual') {
         if (imageBusy || worker) return setStatus('busy');
         if (conflict) return;
         imageBusy = true;
-        const request = ++imageRequest;
+        const asset = assets[kind];
+        const request = ++asset.request;
         let newId = '';
         try {
             const blob = file ? await resizeImage(file) : null;
-            if (request !== imageRequest || !dialog.open) return;
-            const oldId = settings.visual.imageId;
-            const hadImage = Boolean(oldId || settings.visual.background === 'image');
+            if (request !== asset.request || !dialog.open) return;
+            const oldId = settings[kind][asset.key];
+            const hadImage = Boolean(oldId || (kind === 'visual' && settings.visual.background === 'image'));
             if (blob && !isolated && !conflict) {
                 try {
                     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
@@ -461,25 +501,24 @@ export function createGameView({ handle, locale = () => navigator.language, rest
                     setNotice('unsaved');
                 }
             }
-            if (request !== imageRequest || !dialog.open) {
+            if (request !== asset.request || !dialog.open) {
                 if (newId) void removeImage(newId);
                 return;
             }
-            memoryImage = blob;
-            settings.visual.background = blob ? 'image' : 'dark';
-            settings.visual.imageId = newId;
+            asset.memory = blob;
+            if (kind === 'visual') settings.visual.background = blob ? 'image' : 'dark';
+            settings[kind][asset.key] = newId;
             const saved = (!blob || Boolean(newId)) && save('settings');
             if (!saved && newId) {
-                settings.visual.imageId = '';
+                settings[kind][asset.key] = '';
                 void removeImage(newId);
             }
-            if (saved && hadImage && oldId !== newId) void removeImage(oldId);
-            if (saved && !blob && hadImage && !oldId) void removeImage('');
-            swapImage(blob);
+            if (saved && hadImage && (oldId !== newId || !blob)) void removeImage(oldId);
+            setImage(asset, blob);
             if (page === 'settings') showSettings();
             else showBoard();
         } catch {
-            if (request === imageRequest && dialog.open) setStatus('fileError');
+            if (request === asset.request && dialog.open) setStatus('fileError');
         } finally {
             imageBusy = false;
         }
@@ -499,7 +538,7 @@ export function createGameView({ handle, locale = () => navigator.language, rest
         showBoard();
         dialog.showModal();
         exit.focus();
-        void refreshImage();
+        refreshImages();
         if (!game && !conflict && notice !== 'corrupt') requestLevel();
     }
     function close() {
@@ -507,8 +546,8 @@ export function createGameView({ handle, locale = () => navigator.language, rest
         cancelWorker();
         cancelEffect();
         selected = -1;
-        imageRequest++;
-        swapImage(null);
+        clearImages(false);
+        if (settings) paintVisual();
         if (dialog.open) {
             dialog.close();
             restoreFocus(trigger);
