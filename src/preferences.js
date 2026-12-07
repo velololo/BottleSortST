@@ -5,11 +5,12 @@ export const styles = ['pastel', 'gems', 'neon', 'watercolor', 'petals'];
 export const shapes = ['square', 'tall', 'flask'];
 export const backgrounds = ['dark', 'light', 'gradient', 'wood', 'stone', 'paper', 'solid', 'image'];
 export const speeds = ['auto', 'off', 'fast', 'normal', 'slow'];
+export const completedOrders = ['keep', 'top', 'bottom'];
 export const scales = ['auto', 'compact', 'large'];
 export const hex = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 export const appearance = Object.freeze({
     style: 'gems', shape: 'square', background: 'dark', solid: '#253840', fit: 'cover',
-    shade: 0, imageId: '', scale: 'auto', markers: false, contrast: false, speed: 'auto',
+    shade: 0, imageId: '', scale: 'auto', completedOrder: 'keep', markers: false, contrast: false, speed: 'auto',
     custom: false, colors: [], glass: 65, shine: 55, language: 'auto',
 });
 const choices = (value, list, fallback) => list.includes(value) ? value : fallback;
@@ -49,6 +50,7 @@ export function sanitize(raw, legacy = false) {
             imageId: imageId(v.imageId),
             shade: integer(v.shade, -70, 70) ? v.shade : appearance.shade,
             scale: choices(v.scale, scales, appearance.scale),
+            completedOrder: choices(v.completedOrder, completedOrders, appearance.completedOrder),
             glass: integer(v.glass, 0, 100) ? v.glass : appearance.glass,
             shine: integer(v.shine, 0, 100) ? v.shine : appearance.shine,
             markers: flag(legacy ? v.markers ?? v.labels : v.markers, appearance.markers),

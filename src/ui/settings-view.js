@@ -1,7 +1,7 @@
 import { button, el } from './dom.js';
 import { bottle } from './bottles.js';
 import { customUsable } from './palettes.js';
-import { backgrounds, hex, scales, shapes, speeds, styles } from '../preferences.js';
+import { backgrounds, completedOrders, hex, scales, shapes, speeds, styles } from '../preferences.js';
 import { fontOptions, selectionEffects, themeColors, themes } from '../ui-options.js';
 import { mixes } from '../core/game.js';
 
@@ -12,7 +12,7 @@ const initialCustom = Array.from({ length: 20 }, (_, i) => baseColors[i] ??
     '#' + ((0x223344 + i * 0x439c3f) % 0x1000000).toString(16).padStart(6, '0'));
 
 function select(label, value, options, action, t) {
-    const input = el('select', {}, ...options.map(option => el('option', { value: option },
+    const input = el('select', { 'data-bsort-field': label }, ...options.map(option => el('option', { value: option },
         t(label === 'background' && option === 'light' ? 'daylight' : option))));
     input.value = value;
     input.addEventListener('change', () => action(input.value));
@@ -252,6 +252,7 @@ export function settingsView({ settings, t, colorCount, code, tab, chooseTab, ch
             imageField(t, file => uploadImage(file), () => deleteImage()),
             range('shade', visual.shade, -70, 70, value => apply('shade', value), t)),
         el('div', { class: 'bsort-fields' },
+            select('completedOrder', visual.completedOrder, completedOrders, value => apply('completedOrder', value), t),
             range('glass', visual.glass, 0, 100, value => apply('glass', value), t),
             range('shine', visual.shine, 0, 100, value => apply('shine', value), t)),
         check('markers', visual.markers, value => apply('markers', value), t),

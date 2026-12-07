@@ -337,3 +337,20 @@
 #bsort-root .bsort-toggle input::before { content: none; }
 #bsort-root input[type=range]:hover { filter: none; }
 #bsort-root input[type=range]::-webkit-slider-thumb { position: static; box-shadow: none; }
+
+#bsort-root .bsort-image-notice {
+    position: absolute;
+    inset-block-start: 4.5rem;
+    inset-inline-end: 10px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-inline-size: min(28rem, calc(100% - 20px));
+    padding: 6px 8px 6px 12px;
+    border: 1px solid #a87a4b;
+    border-radius: var(--bsort-radius, 9px);
+    background: #3e3524;
+    color: #ffebc1;
+    box-shadow: 0 6px 20px #0005;
+}

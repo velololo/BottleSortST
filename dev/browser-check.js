@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, extname, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
+import { complete, pour } from '../src/core/game.js';
 import { generate, codeOf } from '../src/core/generator.js';
 
 const root = resolve(import.meta.dirname, '..');
@@ -105,7 +106,8 @@ try {
     const wait = (expression, label, timeout) => eventually(() => evaluate(expression), label, timeout);
     const moves = () => evaluate('JSON.parse(localStorage.getItem("bsort:game")).value.history.length');
     const state = () => evaluate('localStorage.getItem("bsort:game")');
-    const clickCell = i => tap(`.bsort-cell:nth-child(${i + 1})`);
+    const cellByIndex = i => `.bsort-grid [data-bsort-index="${i}"]`;
+    const clickCell = i => tap(cellByIndex(i));
     const tab = name => tap('#bsort-tab-' + name);
     const choose = (index, value) => evaluate(`
         (() => { const input = document.querySelectorAll('.bsort-config select')[${index}];
@@ -173,6 +175,10 @@ try {
             assert.equal(await evaluate('getComputedStyle(document.querySelector(".bsort-window")).backgroundColor'), 'rgb(22, 39, 44)');
         }
         await tap('.bsort-settings');
+        await tab('look');
+        assert.equal(await evaluate(`Array.from(document.querySelector('[data-bsort-field=completedOrder]').options,
+            option => option.value).join(',')`), 'keep,top,bottom');
+        assert.ok(await evaluate('document.querySelector(".bsort-image-notice").hidden'));
         await tab('selection');
         assert.ok(await evaluate(`(() => {
             const checkbox = document.querySelector('.bsort-toggle input');
@@ -299,12 +305,115 @@ try {
             const blob = await (await import('/src/storage.js')).getImage(id);
             const bitmap = await createImageBitmap(blob); const width = bitmap.width; bitmap.close(); return width;
         })()`), 1920);
-        await tap('.bsort-close');
-        await tap('#bsort-dev-launch');
-        await wait('document.querySelector(".bsort-window").style.getPropertyValue("--bsort-image").includes("blob:")', 'background restored after reopen');
-        await tap('.bsort-settings');
-        await evaluate('Array.from(document.querySelectorAll(".bsort-config fieldset:nth-of-type(3) button")).at(-1).click()');
-        await wait('document.querySelector(".bsort-window").dataset.bsortBackground === "dark"', 'background deletion');
+        const imageMode = 'document.querySelector(".bsort-window").dataset.bsortBackground';
+        const imageStyle = 'document.querySelector(".bsort-window").style.getPropertyValue("--bsort-image")';
+        const notice = 'document.querySelector(".bsort-image-notice")';
+        const visualSettings = () => evaluate('JSON.parse(localStorage.getItem("bsort:settings")).value.visual');
+        async function reloadBoard() {
+            const previousDocument = await evaluate('performance.timeOrigin');
+            await call('Page.reload');
+            await wait(`performance.timeOrigin !== ${previousDocument} && document.querySelectorAll(".bsort-cell").length === 46`, 'reloaded board');
+        }
+        async function openAppearance() {
+            await tap('.bsort-settings');
+            await tab('look');
+        }
+        const deleteBackground = () => tap('.bsort-config fieldset:nth-of-type(3) .bsort-actions button:last-child');
+        const chooseBackground = value => choose(0, value);
+        const showMissing = () => wait(`!${notice}.hidden && ${imageMode} === "dark"`, 'missing image fallback');
+        async function assertNoticeCleared() {
+            assert.equal(await evaluate(notice + '.hidden'), true);
+            assert.equal(await evaluate('document.querySelector(".bsort-warning").hidden'), true);
+        }
+        const modernId = (await visualSettings()).imageId;
+        await evaluate(`(() => {
+            const obj = JSON.parse(localStorage.getItem('bsort:settings'));
+            obj.version = 2;
+            localStorage.setItem('bsort:settings', JSON.stringify(obj));
+        })()`);
+        await reloadBoard();
+        await wait(imageStyle + '.includes("blob:")', 'UUID image migrated from schema 2');
+        assert.equal((await visualSettings()).imageId, modernId);
+        await evaluate(`(async () => {
+            const { getImage, putImage } = await import('/src/storage.js');
+            const obj = JSON.parse(localStorage.getItem('bsort:settings'));
+            await putImage(await getImage(obj.value.visual.imageId), 'current');
+            obj.version = 1;
+            delete obj.value.visual.imageId;
+            localStorage.setItem('bsort:settings', JSON.stringify(obj));
+        })()`);
+        await reloadBoard();
+        await wait(imageStyle + '.includes("blob:")', 'legacy fixed-key background migrated');
+        await openAppearance();
+        await deleteBackground();
+        await wait(imageMode + ' === "dark"', 'legacy background deleted');
+        await wait(`(async () => !(await (await import('/src/storage.js')).getImage('current')))()`, 'legacy blob removed');
+        await assertNoticeCleared();
+
+        // Successful upload, explicit delete and switching away each clear their own image error.
+        for (const action of ['upload', 'delete', 'switch', 'dismiss', 'expire']) {
+            await chooseBackground('image');
+            await showMissing();
+            assert.equal((await visualSettings()).imageId, '');
+            assert.equal(await evaluate("document.querySelector('[data-bsort-field=background]').value"), 'dark');
+            if (action === 'upload') {
+                await uploadPNG();
+                await wait(imageStyle + '.includes("blob:")', 'healthy upload after missing file');
+                const id = (await visualSettings()).imageId;
+                assert.notEqual(id, '');
+                // Browser eviction of IndexedDB data while local settings survive.
+                await evaluate(`(async () => (await import('/src/storage.js')).putImage(null, ${JSON.stringify(id)}))()`);
+                await assertNoticeCleared();
+                await tap('.bsort-close');
+                await tap('#bsort-dev-launch');
+                await showMissing();
+                assert.equal((await visualSettings()).imageId, '');
+                await tap('.bsort-image-notice button');
+                await openAppearance();
+            } else if (action === 'delete') {
+                await deleteBackground();
+            } else if (action === 'switch') {
+                await chooseBackground('solid');
+                assert.equal(await evaluate(imageMode), 'solid');
+                await chooseBackground('dark');
+            } else if (action === 'dismiss') {
+                await tap('.bsort-image-notice button');
+            } else {
+                await wait(notice + '.hidden', 'image error expires', 8000);
+            }
+            await assertNoticeCleared();
+        }
+        await uploadPNG();
+        await wait(imageStyle + '.includes("blob:")', 'background re-uploaded');
+        const damagedId = (await visualSettings()).imageId;
+        await evaluate(`(async () => {
+            const { putImage } = await import('/src/storage.js');
+            const headerOnly = new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0]);
+            await putImage(new Blob([headerOnly], { type: 'image/png' }), ${JSON.stringify(damagedId)});
+        })()`);
+        await reloadBoard();
+        await showMissing();
+        assert.equal((await visualSettings()).imageId, '');
+        await tap('.bsort-image-notice button');
+        await openAppearance();
+        await uploadPNG();
+        await wait(imageStyle + '.includes("blob:")', 'saved background before metadata clearing');
+        const intactId = (await visualSettings()).imageId;
+        const settingsBeforeClear = await evaluate('localStorage.getItem("bsort:settings")');
+        await evaluate('localStorage.removeItem("bsort:settings")');
+        await reloadBoard();
+        assert.equal(await evaluate(imageMode), 'dark');
+        await assertNoticeCleared();
+        assert.ok(await evaluate(`(async () => Boolean(await (await import('/src/storage.js')).getImage(${JSON.stringify(intactId)})))()`));
+        await evaluate(`localStorage.setItem("bsort:settings", ${JSON.stringify(settingsBeforeClear)})`);
+        await reloadBoard();
+        await wait(imageStyle + '.includes("blob:")', 'orphaned blob usable when matching metadata is restored');
+        await openAppearance();
+        await deleteBackground();
+        await wait(imageMode + ' === "dark"', 'UUID background deleted');
+        await wait(`(async () => !(await (await import('/src/storage.js')).getImage(${JSON.stringify(intactId)})))()`, 'UUID blob removed');
+        await assertNoticeCleared();
+        assert.equal(await state(), before);
         await tab('selection');
         await uploadPNG();
         const selectionImage = 'document.querySelector(".bsort-window").style.getPropertyValue("--bsort-selection-image")';
@@ -427,7 +536,70 @@ try {
             const { data } = await call('Page.captureScreenshot', { format: 'png' });
             await writeFile(process.env.BSORT_SCREENSHOT, Buffer.from(data, 'base64'));
         }
-        for (const [a, b] of hardLevel.certificate) { await clickCell(a); await clickCell(b); }
+        const visibleOrder = () => evaluate(`[...document.querySelectorAll('.bsort-grid .bsort-cell')]
+            .map(cell => Number(cell.dataset.bsortIndex))`);
+        const modelOrder = hardLevel.initial.map((_, i) => i);
+        const completed = layout => modelOrder.filter(i => complete(layout[i], hard.layers));
+        const groupedOrder = (layout, atTop) => {
+            const done = completed(layout);
+            const rest = modelOrder.filter(i => !done.includes(i));
+            return atTop ? done.concat(rest) : rest.concat(done);
+        };
+        async function chooseOrder(value, speed) {
+            await tap('.bsort-settings');
+            if (speed) {
+                await tab('motion');
+                await choose(0, speed);
+            }
+            await tab('look');
+            await evaluate(`(() => {
+                const select = document.querySelector('[data-bsort-field=completedOrder]');
+                select.value = ${JSON.stringify(value)};
+                select.dispatchEvent(new Event('change'));
+            })()`);
+            await tap('.bsort-settings');
+        }
+        assert.deepEqual(await visibleOrder(), modelOrder);
+        const initialSave = await state();
+        await chooseOrder('top');
+        assert.equal(await state(), initialSave);
+        let layout = hardLevel.initial;
+        let nextMove = 0;
+        while (true) {
+            const [a, b] = hardLevel.certificate[nextMove++];
+            const result = pour(layout, a, b, hard.layers).board;
+            if (completed(result).join() !== completed(layout).join()) {
+                await chooseOrder('top', 'slow');
+                const beforeAnimation = await visibleOrder();
+                await clickCell(a);
+                await clickCell(b);
+                await wait('!!document.querySelector(".bsort-traveling")', 'finishing pour animation started');
+                assert.deepEqual(await visibleOrder(), beforeAnimation, 'cells keep their positions in flight');
+                await wait('!document.querySelector(".bsort-traveling")', 'finishing pour animation ended');
+                assert.deepEqual(await visibleOrder(), groupedOrder(result, true));
+                await clickCell(b);
+                assert.equal(await evaluate(`document.querySelector(${JSON.stringify(cellByIndex(b))}).getAttribute('aria-pressed')`), 'true');
+                await clickCell(b);
+                await tap('.bsort-footer button:first-child');
+                assert.deepEqual(JSON.parse(await state()).value.board, layout);
+                assert.deepEqual(await visibleOrder(), groupedOrder(layout, true));
+                await chooseOrder('bottom', 'off');
+                await clickCell(a);
+                await clickCell(b);
+                assert.deepEqual(await visibleOrder(), groupedOrder(result, false));
+                assert.deepEqual(JSON.parse(await state()).value.board, result);
+                break;
+            }
+            await clickCell(a);
+            await clickCell(b);
+            layout = result;
+        }
+        assert.equal((await visualSettings()).completedOrder, 'bottom');
+        const orderedSave = await state();
+        await chooseOrder('keep');
+        assert.equal(await state(), orderedSave);
+        assert.deepEqual(await visibleOrder(), modelOrder);
+        for (const [a, b] of hardLevel.certificate.slice(nextMove)) { await clickCell(a); await clickCell(b); }
         assert.ok(await evaluate('document.querySelector(".bsort-grid").classList.contains("bsort-won")'));
         assert.equal(await moves(), hardLevel.certificate.length);
         await tap('.bsort-footer button:first-child');
@@ -472,7 +644,7 @@ try {
         })()`);
         assert.ok(await evaluate('document.querySelector("#bsort-startup-error[role=alert]").textContent.includes("Extensions")'));
         assert.equal(external.length, 0, external.join('\n'));
-        console.log('Browser checks: 5 viewports, 46/21 bottles and BS1 import, 15 SVG combinations, selected PNG with alpha, UI themes and host CSS, custom palette and markers, PNG resizing, save/reload, conflict, interrupted animation, rapid taps, Russian, win/undo, wrapped status without board movement, hookless bootstrap and diagnostic, no external requests.');
+        console.log('Browser checks: 5 viewports, 46/21 bottles and BS1 import, 15 SVG combinations, selected PNG with alpha, UI themes and host CSS, custom palette and markers, PNG resizing, save/reload, conflict, interrupted animation, rapid taps, Russian, win/undo, wrapped status without board movement, completed ordering and undo, legacy and UUID backgrounds, eviction, corrupt files and notification dismissal, hookless bootstrap and diagnostic, no external requests.');
     }
     assert.equal(errors.length, 0, errors.join('\n'));
 } finally {
