@@ -13,6 +13,10 @@ const mime = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html
 const server = createServer(async (req, res) => {
     try {
         const pathname = new URL(req.url, 'http://localhost').pathname;
+        if (pathname === '/dev/host-fixture') {
+            return res.writeHead(200, { 'Content-Type': mime['.html'] })
+                .end('<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><body></body>');
+        }
         const path = resolve(root, '.' + pathname + (pathname.endsWith('/') ? 'index.html' : ''));
         if (!path.startsWith(root + sep)) return res.writeHead(404).end();
         const data = await readFile(path);
@@ -136,6 +140,13 @@ try {
         await wait('!document.querySelector("dialog[open]")', 'SillyTavern finished startup', 60000);
         const script = await evaluate('Array.from(document.scripts).find(s => s.src.endsWith("/SillyTavern-BottleSort/index.js"))?.src');
         assert.ok(script, 'ST loaded the static entry module');
+        if (process.env.BSORT_HOOKLESS) {
+            assert.equal(await evaluate(`(async () => {
+                const manifest = await (await fetch(new URL('manifest.json', ${JSON.stringify(script)}))).json();
+                return Object.hasOwn(manifest, 'hooks');
+            })()`), false, 'local ST fixture has no activation hook for Bottle Sort');
+        }
+
         await evaluate(`(async () => { const module = await import(${JSON.stringify(script)});
             await module.activate(); await module.activate(); })()`);
         assert.equal(await evaluate('document.querySelectorAll("#bsort-wand-launch").length'), 1);
@@ -388,6 +399,29 @@ try {
         assert.deepEqual(JSON.parse(await state()).value.initial, hardLevel.initial);
         assert.equal(JSON.parse(await state()).value.generatorVersion, 1);
         assert.equal(await evaluate('document.querySelector(".bsort-window").open'), true, 'dialog still open after import');
+        // The narrow Russian status must transition from one line to multiple
+        // without changing the scroll area or grid position.
+        await call('Emulation.setDeviceMetricsOverride', { width: 360, height: 900, deviceScaleFactor: 1, mobile: true });
+        await delay(80);
+        const geometry = () => evaluate(`(() => {
+            const status = document.querySelector('.bsort-status');
+            const range = document.createRange();
+            range.selectNodeContents(status);
+            const scroll = document.querySelector('.bsort-scroll');
+            return { lines: new Set([...range.getClientRects()].map(r => r.top)).size,
+                statusHeight: status.offsetHeight, gridTop: document.querySelector('.bsort-grid').getBoundingClientRect().top,
+                scrollHeight: scroll.clientHeight, scrollTop: scroll.scrollTop };
+        })()`);
+        const { lines: beforeLines, ...beforeSelection } = await geometry();
+        const selectable = hardLevel.initial.findIndex(b => b.length);
+        await clickCell(selectable);
+        const { lines: afterLines, ...afterSelection } = await geometry();
+        assert.ok(afterLines > beforeLines, 'selection status must wrap to an extra line');
+        assert.deepEqual(afterSelection, beforeSelection, 'wrapping instructions do not move the board');
+        await clickCell(selectable);
+        const { lines: clearedLines, ...clearedSelection } = await geometry();
+        assert.equal(clearedLines, beforeLines);
+        assert.deepEqual(clearedSelection, beforeSelection, 'clearing selection does not move the board');
         if (process.env.BSORT_SCREENSHOT) {
             await delay(120);
             const { data } = await call('Page.captureScreenshot', { format: 'png' });
@@ -413,8 +447,32 @@ try {
         await tap('.bsort-footer button:first-child');
         assert.equal(await state(), persisted);
         assert.ok(await evaluate('document.querySelector(".bsort-warning").textContent.includes("без сохранения")'));
+        // A loader without hooks can import the entry before adding host controls.
+        await call('Page.navigate', { url: origin + '/dev/host-fixture' });
+        await wait('location.pathname === "/dev/host-fixture" && !!document.body', 'hookless host document');
+        await evaluate(`(async () => {
+            await import('/index.js');
+            setTimeout(() => {
+                const settings = document.createElement('div');
+                settings.id = 'extensions_settings2';
+                document.body.append(settings);
+            }, 100);
+        })()`);
+        await wait('!!document.querySelector("#extensions_settings2 #bsort-settings-launch")', 'entry bootstrap and alternate host');
+        await evaluate(`(async () => {
+            const module = await import('/index.js');
+            await Promise.all([module.activate(), module.activate()]);
+        })()`);
+        assert.equal(await evaluate('document.querySelectorAll("#bsort-root, #bsort-settings-launch").length'), 2);
+        await evaluate(`(async () => (await import('/index.js')).deactivate())()`);
+        assert.equal(await evaluate('document.querySelectorAll("#bsort-root, #bsort-settings-launch").length'), 0);
+        await evaluate(`(async () => {
+            document.getElementById('extensions_settings2').remove();
+            await (await import('/index.js')).activate();
+        })()`);
+        assert.ok(await evaluate('document.querySelector("#bsort-startup-error[role=alert]").textContent.includes("Extensions")'));
         assert.equal(external.length, 0, external.join('\n'));
-        console.log('Browser checks: 5 viewports, 46/21 bottles and BS1 import, 15 SVG combinations, selected PNG with alpha, UI themes and host CSS, custom palette and markers, PNG resizing, save/reload, conflict, interrupted animation, rapid taps, Russian, win/undo, no external requests.');
+        console.log('Browser checks: 5 viewports, 46/21 bottles and BS1 import, 15 SVG combinations, selected PNG with alpha, UI themes and host CSS, custom palette and markers, PNG resizing, save/reload, conflict, interrupted animation, rapid taps, Russian, win/undo, wrapped status without board movement, hookless bootstrap and diagnostic, no external requests.');
     }
     assert.equal(errors.length, 0, errors.join('\n'));
 } finally {
@@ -422,5 +480,5 @@ try {
     chrome.kill();
     if (chrome.exitCode === null && chrome.signalCode === null) await once(chrome, 'exit').catch(() => {});
     if (server.listening) server.close();
-    await rm(profile, { recursive: true, force: true });
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
 }

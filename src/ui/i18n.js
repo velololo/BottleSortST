@@ -1,4 +1,11 @@
 const strings = {
+    browserUnsupported: ['This browser lacks features needed by the game. Try opening SillyTavern in another browser.',
+        'В браузере нет функций, необходимых для игры. Попробуйте открыть SillyTavern в другом браузере.'],
+    stLaunchersMissing: ['Could not find the SillyTavern Extensions menu or settings panel. Reload the page and check that Extensions are enabled.',
+        'Не удалось найти меню или панель Extensions в SillyTavern. Перезагрузите страницу и проверьте, что расширения включены.'],
+    startupError: ['Could not start the game. See the browser console for details.',
+        'Не удалось запустить игру. Подробности доступны в консоли браузера.'],
+
     filled: ['Filled bottles', 'Заполненные бутылки'],
     selection: ['Selection', 'Выделение'], theme: ['Interface', 'Интерфейс'],
     disableEffects: ['No selection effects', 'Без оформления выделения'],
