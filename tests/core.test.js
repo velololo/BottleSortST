@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { pour, won, validBoard } from '../src/core/game.js';
 import { generate, verify, codeOf, parseCode, mixingScore } from '../src/core/generator.js';
@@ -46,7 +47,7 @@ test('1,000 maximum-capacity seeds, diversity, deterministic codes, fallback and
     }
     assert.equal(seen.size, 1000);
     assert.ok(rich >= 900);
-    assert.deepEqual(parseCode(codeOf(p, 0xffffffff)), { params: p, seed: 0xffffffff });
+    assert.deepEqual(parseCode(codeOf(p, 0xffffffff)), { params: { ...p, filled: p.colors }, seed: 0xffffffff, version: 2 });
     assert.equal(parseCode('BS1-00-8-1-2-00000000'), null);
 });
 
@@ -74,4 +75,60 @@ test('strong mixing increases the diversity heuristic in aggregate', () => {
     const total = mix => Array.from({ length: 60 }, (_, seed) =>
         mixingScore(generate({ ...p, mix }, seed).initial)).reduce((sum, score) => sum + score);
     assert.ok(total('strong') > total('light'));
+});
+
+test('BS1 reproduces the exact 0.5.0 boards and certificates', () => {
+    const fixtures = [
+        ['BS1-3-3-1-0-00000001', '1f83648d48b5048b77c038ad9bd3f1ec73ebc93d9fe45dc8084188e2fa8eea54'],
+        ['BS1-20-8-6-2-000000b1', 'b8912060eb0e431c9e14cd63608751c1a8c3b83e3580e0c05be926456596725e'],
+        ['BS1-8-4-2-1-ffffffff', '8de03d72da9c838ce4a3b84c8e9c2c4c9d9bf2f97b01056289cb8f2fcdba1c40'],
+    ];
+    for (const [code, hash] of fixtures) {
+        const { params, seed, version } = parseCode(code);
+        assert.equal(version, 1);
+        assert.equal(codeOf(params, seed, version), code);
+        assert.equal(createHash('sha256').update(JSON.stringify(generate(params, seed, { version }))).digest('hex'), hash);
+    }
+    assert.equal(parseCode('BS1-2-8-1-2-00000000'), null);
+    assert.equal(parseCode('BS2-2-8-1-2-00000000'), null);
+    assert.equal(parseCode('BS2-8-7-8-1-2-00000000'), null);
+});
+
+test('all 570 color/filled pairs have certified, balanced fallback at both boundaries', () => {
+    for (let colors = 2; colors <= 20; colors++)
+        for (let filled = colors; filled <= 40; filled++)
+            for (const [layers, empty] of [[3, 1], [8, 6]]) {
+                const p = { colors, filled, layers, empty, mix: 'strong' };
+                const level = generate(p, 945, { fallbackOnly: true });
+                assert.equal(level.initial.length, filled + empty);
+                assert.equal(level.initial.filter(bottle => bottle.length === layers).length, filled);
+                assert.ok(verify(level.initial, p, level.certificate));
+            }
+});
+
+test('two colors across 20–40 filled bottles with a single buffer', () => {
+    for (let filled = 20; filled <= 40; filled++)
+        for (let layers = 3; layers <= 8; layers++)
+            for (const mix of ['light', 'medium', 'strong']) {
+                const p = { colors: 2, filled, layers, empty: 1, mix };
+                const level = generate(p, layers * filled);
+                assert.ok(level.initial.filter(b => new Set(b).size === 2).length >= filled - 1);
+                const game = start(level);
+                for (const [a, b] of level.certificate) assert.ok(commit(game, a, b));
+                const counts = game.board.filter(b => b.length).reduce((n, b) => { n[b[0]]++; return n; }, [0, 0]);
+                assert.deepEqual(counts.sort((a, b) => a - b), [Math.floor(filled / 2), Math.ceil(filled / 2)]);
+                assert.ok(won(game.board, layers) && validGame(game));
+                assert.ok(undo(game));
+                assert.ok(validGame(game));
+            }
+});
+
+test('BS2 maximum fields remain reproducible across 300 seeds', () => {
+    for (let seed = 0; seed < 300; seed++) {
+        const p = { colors: seed % 2 ? 2 : 20, filled: 40, empty: 6, layers: 8, mix: 'strong' };
+        const level = generate(p, seed);
+        assert.equal(level.initial.length, 46);
+        assert.ok(verify(level.initial, p, level.certificate));
+        if (seed < 10) assert.deepEqual(level, generate(p, seed));
+    }
 });

@@ -1,11 +1,15 @@
-export const defaults = Object.freeze({ colors: 8, layers: 4, empty: 2, mix: 'medium' });
+export const defaults = Object.freeze({ colors: 8, filled: 8, layers: 4, empty: 2, mix: 'medium' });
 export const mixes = ['light', 'medium', 'strong'];
 export const clone = board => board.map(bottle => bottle.slice());
 export const top = bottle => bottle.at(-1);
 export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const integer = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
-export const validParams = p => !!p && integer(p.colors, 3, 20) &&
+export const filledCount = p => p.filled === undefined ? p.colors : p.filled;
+export const validParams = p => !!p && integer(p.colors, 2, 20) &&
+    integer(filledCount(p), p.colors, 40) &&
     integer(p.layers, 3, 8) && integer(p.empty, 1, 6) && mixes.includes(p.mix);
+export const validLegacyParams = p => validParams(p) && p.colors >= 3 && p.filled === undefined;
+
 
 export function run(bottle) {
     let count = 0;
@@ -31,7 +35,7 @@ export function pour(board, from, to, capacity) {
 }
 
 export function validBoard(board, params, initial = false) {
-    if (!validParams(params) || !Array.isArray(board) || board.length !== params.colors + params.empty) return false;
+    if (!validParams(params) || !Array.isArray(board) || board.length !== filledCount(params) + params.empty) return false;
     const counts = Array(params.colors).fill(0);
     for (const bottle of board) {
         if (!Array.isArray(bottle) || bottle.length > params.layers ||
@@ -41,5 +45,9 @@ export function validBoard(board, params, initial = false) {
             counts[color]++;
         }
     }
-    return counts.every(n => n === params.layers);
+    const filled = filledCount(params);
+    const minimum = Math.floor(filled / params.colors) * params.layers;
+    const maximum = Math.ceil(filled / params.colors) * params.layers;
+    return counts.reduce((total, n) => total + n, 0) === filled * params.layers &&
+        counts.every(n => n === minimum || n === maximum);
 }

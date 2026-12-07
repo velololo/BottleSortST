@@ -66,20 +66,23 @@ export function bottle(b, capacity, visual, colorCount, { extra = [], complete =
         svg('path', { d: form.path, fill: `url(#${id}-glass)`, 'fill-opacity': visual.glass / 100,
             stroke: '#bfd4d9', 'stroke-opacity': .72, 'stroke-width': 1.6 }), container);
 
-    const levels = b.concat(extra).map((color, i) => {
+    const runs = [];
+    b.concat(extra).forEach((color, i) => {
+        const last = runs.at(-1);
+        if (last?.color === color) last.end++;
+        else runs.push({ color, i, end: i + 1 });
+    });
+    const levels = runs.map(({ color, i, end }) => {
         const prefix = id + '-l' + i, shade = colorFor(color, visual, colorCount);
         const area = svg('rect', { x: -40, width: 170 });
         defs.append(svg('clipPath', { id: prefix, clipPathUnits: 'userSpaceOnUse' }, [area]));
-        const floor = lineFor(form, i / capacity), ceiling = lineFor(form, (i + 1) / capacity);
+        const floor = lineFor(form, i / capacity), ceiling = lineFor(form, end / capacity);
         const height = floor - ceiling, y = floor - height / 2;
         const segment = svg('g', { 'clip-path': `url(#${prefix})` });
         const fill = svg('rect', { x: -40, width: 170, y: ceiling, height,
             fill: material(defs, prefix, shade, visual.style) });
         segment.append(fill);
-        if (visual.style === 'gems') {
-            segment.append(svg('path', { d: `M8 ${floor}L31 ${ceiling}H42L20 ${floor}Z M63 ${floor}L77 ${ceiling}H81L70 ${floor}Z`,
-                fill: '#e8ffff', opacity: .20 }));
-        } else if (visual.style === 'neon') {
+        if (visual.style === 'neon') {
             segment.append(svg('path', { d: `M10 ${ceiling + height * .2}H80`,
                 stroke: shade, 'stroke-width': height * .32, opacity: .7 }),
             svg('path', { d: `M23 ${ceiling + height * .31}H67`,
@@ -90,8 +93,13 @@ export function bottle(b, capacity, visual, colorCount, { extra = [], complete =
                 rx: 10 + (j + color) % 6, ry: height * .32, fill: shade, opacity: .16,
             }));
         } else if (visual.style === 'petals') {
-            for (let j = 0; j < 4; j++) segment.append(makePetal(shade, color, j,
-                33 + j * 8 + (i + j + color) % 3, y + ((j + i) % 3 - 1) * height * .12, Math.min(0.7, height / 13)));
+            for (let layer = i; layer < end; layer++) {
+                const bottom = lineFor(form, layer / capacity), upper = lineFor(form, (layer + 1) / capacity);
+                const depth = bottom - upper;
+                for (let j = 0; j < 4; j++) segment.append(makePetal(shade, color, j,
+                    33 + j * 8 + (layer + j + color) % 3, (bottom + upper) / 2 + ((j + layer) % 3 - 1) * depth * .12,
+                    Math.min(0.7, depth / 13)));
+            }
         }
         const surface = svg('line', { x1: -40, x2: 130, stroke: visual.contrast ? '#162129' : '#f3ffff',
             'stroke-opacity': visual.style === 'neon' || visual.contrast ? .95 : .60,
@@ -106,7 +114,7 @@ export function bottle(b, capacity, visual, colorCount, { extra = [], complete =
             label.textContent = color + 1;
             segment.append(label);
         }
-        return { area, floor, ceiling, surface, previous: -1 };
+        return { area, floor, surface, i, end, previous: -1 };
     });
     let previousAngle = 0;
     function update(amount = b.length, angle = 0) {
@@ -114,12 +122,15 @@ export function bottle(b, capacity, visual, colorCount, { extra = [], complete =
             liquid.setAttribute('transform', `rotate(${-angle * .72} 45 98)`);
             previousAngle = angle;
         }
-        levels.forEach((level, i) => {
-            const { area, floor, ceiling, surface } = level;
-            const fraction = Math.min(1, Math.max(0, amount - i));
+        levels.forEach(level => {
+            const { area, floor, surface, i, end } = level;
+            const fraction = Math.min(end - i, Math.max(0, amount - i));
             if (fraction === level.previous) return;
             level.previous = fraction;
-            const y = floor - (floor - ceiling) * fraction;
+            const layer = i + Math.floor(fraction);
+            const first = lineFor(form, layer / capacity);
+            const remainder = fraction % 1;
+            const y = remainder ? first + (lineFor(form, (layer + 1) / capacity) - first) * remainder : first;
             area.setAttribute('y', y);
             area.setAttribute('height', floor - y);
             surface.setAttribute('y1', y);

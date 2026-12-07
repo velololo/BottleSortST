@@ -13,6 +13,10 @@ const mime = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html
 const server = createServer(async (req, res) => {
     try {
         const pathname = new URL(req.url, 'http://localhost').pathname;
+        if (pathname === '/dev/host-fixture') {
+            return res.writeHead(200, { 'Content-Type': mime['.html'] })
+                .end('<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><body></body>');
+        }
         const path = resolve(root, '.' + pathname + (pathname.endsWith('/') ? 'index.html' : ''));
         if (!path.startsWith(root + sep)) return res.writeHead(404).end();
         const data = await readFile(path);
@@ -136,6 +140,13 @@ try {
         await wait('!document.querySelector("dialog[open]")', 'SillyTavern finished startup', 60000);
         const script = await evaluate('Array.from(document.scripts).find(s => s.src.endsWith("/SillyTavern-BottleSort/index.js"))?.src');
         assert.ok(script, 'ST loaded the static entry module');
+        if (process.env.BSORT_HOOKLESS) {
+            assert.equal(await evaluate(`(async () => {
+                const manifest = await (await fetch(new URL('manifest.json', ${JSON.stringify(script)}))).json();
+                return Object.hasOwn(manifest, 'hooks');
+            })()`), false, 'local ST fixture has no activation hook for Bottle Sort');
+        }
+
         await evaluate(`(async () => { const module = await import(${JSON.stringify(script)});
             await module.activate(); await module.activate(); })()`);
         assert.equal(await evaluate('document.querySelectorAll("#bsort-wand-launch").length'), 1);
@@ -161,6 +172,16 @@ try {
             })()`);
             assert.equal(await evaluate('getComputedStyle(document.querySelector(".bsort-window")).backgroundColor'), 'rgb(22, 39, 44)');
         }
+        await tap('.bsort-settings');
+        await tab('selection');
+        assert.ok(await evaluate(`(() => {
+            const checkbox = document.querySelector('.bsort-toggle input');
+            const range = document.querySelector('.bsort-config input[type=range]');
+            const upload = document.querySelector('.bsort-config .bsort-primary');
+            return getComputedStyle(checkbox, '::before').content === 'none' &&
+                checkbox.offsetWidth === 22 && range.offsetHeight >= 44 && upload.offsetHeight >= 44;
+        })()`));
+        await press('Escape');
         await press('Escape');
         assert.equal(await evaluate('document.activeElement.id'), 'bsort-settings-launch');
         await evaluate(`(async () => (await import(${JSON.stringify(script)})).deactivate())()`);
@@ -171,22 +192,25 @@ try {
         await wait('document.querySelectorAll(".bsort-cell").length === 10', 'initial board');
         await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
         await wait('document.querySelector(".bsort-window").dataset.bsortStill === "true"', 'live reduced-motion preference');
-        const p = { colors: 20, empty: 6, layers: 8, mix: 'strong' };
+        const p = { colors: 20, filled: 40, empty: 6, layers: 8, mix: 'strong' };
         const level = generate(p, 177);
+        const runs = level.initial.reduce((n, b) => n + b.filter((color, i) => i === 0 || color !== b[i - 1]).length, 0);
         await tap('.bsort-settings');
         await evaluate(`(() => {
             const inputs = document.querySelectorAll('.bsort-config input[type=number]');
-            inputs[0].value = '20'; inputs[0].dispatchEvent(new Event('change'));
-            if (inputs[3].value !== '22' || inputs[3].min !== '21') throw new Error('Color / bottle count sync');
-            inputs[3].value = '21'; inputs[3].dispatchEvent(new Event('change'));
-            if (inputs[2].value !== '1') throw new Error('Bottle / empty count sync');
+            inputs[0].value = '2'; inputs[0].dispatchEvent(new Event('change'));
+            if (inputs[1].value !== '8' || inputs[1].min !== '2') throw new Error('Independent unique colors');
+            inputs[1].value = '40'; inputs[1].dispatchEvent(new Event('change'));
+            if (inputs[0].value !== '2' || inputs[4].value !== '42' || inputs[4].min !== '41') throw new Error('Independent filled bottles');
+            inputs[4].value = '46'; inputs[4].dispatchEvent(new Event('change'));
+            if (inputs[3].value !== '6') throw new Error('Bottle / empty count sync');
         })()`);
         const generated = performance.now();
         await evaluate(`
             document.querySelector('.bsort-level-code').value = ${JSON.stringify(codeOf(p, 177))};
             document.querySelector('.bsort-config .bsort-actions button:last-child').click()
         `);
-        await wait('document.querySelectorAll(".bsort-cell").length === 26', '26 bottle board');
+        await wait('document.querySelectorAll(".bsort-cell").length === 46', '46 bottle board');
         console.log(`Maximum board worker + render + polling: ${Math.round(performance.now() - generated)} ms`);
         assert.deepEqual(JSON.parse(await state()).value.initial, level.initial);
         assert.equal(await evaluate('document.querySelector(".bsort-window").dataset.bsortStill'), 'true');
@@ -204,6 +228,28 @@ try {
             })()`);
             assert.equal(layout.width, layout.client, 'board horizontal overflow at ' + width);
             assert.ok(layout.fit && layout.taps, 'controls fit at ' + width);
+            if (width === 390 || width === 844) {
+                const index = level.initial.findIndex(b => b.length);
+                const point = await evaluate(`(() => {
+                    const cell = document.querySelectorAll('.bsort-cell')[${index}];
+                    cell.scrollIntoView({ block: 'center' });
+                    const r = cell.getBoundingClientRect();
+                    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+                })()`);
+                for (const pressed of [true, false]) {
+                    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+                    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+                    await wait(`document.querySelectorAll('.bsort-cell')[${index}].getAttribute('aria-pressed') === '${pressed}'`, 'mobile selection');
+                }
+                await tap('.bsort-settings');
+                await tab('game');
+                assert.ok(await evaluate(`(() => {
+                    const scroller = document.querySelector('.bsort-scroll');
+                    return scroller.scrollWidth === scroller.clientWidth &&
+                        [...scroller.querySelectorAll('input[type=number],select,button')].every(el => el.offsetHeight >= 44);
+                })()`));
+                await tap('.bsort-settings');
+            }
         }
         await tap('.bsort-settings');
         await tab('look');
@@ -217,7 +263,7 @@ try {
                 return { count: ids.length, unique: ids.length === new Set(ids).size,
                 refs: [...document.querySelectorAll('.bsort-cell [clip-path]')].every(node => !!document.getElementById(node.getAttribute('clip-path').slice(5, -1))) };
             })()`);
-            assert.ok(visuals.unique && visuals.refs && visuals.count === 372);
+            assert.ok(visuals.unique && visuals.refs && visuals.count === p.filled * 2 + p.empty * 2 + runs * 2);
             assert.equal(await state(), before);
             await tap('.bsort-settings');
         }
@@ -231,20 +277,22 @@ try {
             document.querySelector('.bsort-toggle input').click();
         })()`);
         await tap('.bsort-settings');
-        assert.equal(await evaluate('document.querySelectorAll(".bsort-cell text").length'), 160);
+        assert.equal(await evaluate('document.querySelectorAll(".bsort-cell text").length'), runs);
         assert.ok(await evaluate(`!!document.querySelector('.bsort-cell [stop-color="#ff7733"]')`));
         assert.equal(await state(), before);
         await tap('.bsort-settings');
 
-        // Import a generated PNG via the same file input used on Android.
-        await evaluate(`(async () => {
+        async function uploadPNG() {
+            await evaluate(`(async () => {
             const canvas = Object.assign(document.createElement('canvas'), { width: 2000, height: 300 });
-            const context = canvas.getContext('2d'); context.fillStyle = '#5c8777'; context.fillRect(0, 0, 2000, 300);
+            const context = canvas.getContext('2d'); context.fillStyle = '#5c8777'; context.fillRect(0, 0, 1000, 300);
             const blob = await new Promise(resolve => canvas.toBlob(resolve));
             const files = new DataTransfer(); files.items.add(new File([blob], 'local.png', { type: 'image/png' }));
             const input = document.querySelector('.bsort-config input[type=file]');
             input.files = files.files; input.dispatchEvent(new Event('change'));
-        })()`);
+            })()`);
+        }
+        await uploadPNG();
         await wait('document.querySelector(".bsort-window").style.getPropertyValue("--bsort-image").includes("blob:")', 'background loaded');
         assert.equal(await evaluate(`(async () => {
             const id = JSON.parse(localStorage.getItem('bsort:settings')).value.visual.imageId;
@@ -257,6 +305,47 @@ try {
         await tap('.bsort-settings');
         await evaluate('Array.from(document.querySelectorAll(".bsort-config fieldset:nth-of-type(3) button")).at(-1).click()');
         await wait('document.querySelector(".bsort-window").dataset.bsortBackground === "dark"', 'background deletion');
+        await tab('selection');
+        await uploadPNG();
+        const selectionImage = 'document.querySelector(".bsort-window").style.getPropertyValue("--bsort-selection-image")';
+        await wait(selectionImage + '.includes("blob:")', 'selection image loaded');
+        assert.equal(await evaluate(`(async () => {
+            const id = JSON.parse(localStorage.getItem('bsort:settings')).value.selection.selectionImageId;
+            const blob = await (await import('/src/storage.js')).getImage(id);
+            const bitmap = await createImageBitmap(blob);
+            const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+            const context = canvas.getContext('2d'); context.drawImage(bitmap, -bitmap.width + 1, 0);
+            bitmap.close();
+            return context.getImageData(0, 0, 1, 1).data[3];
+        })()`), 0);
+        await tap('.bsort-toggle input');
+        assert.equal(await evaluate(selectionImage), 'none');
+        assert.equal(await evaluate('getComputedStyle(document.querySelector(".bsort-preview .bsort-cell")).boxShadow'), 'none');
+        await tap('.bsort-toggle input');
+        assert.ok((await evaluate(selectionImage)).startsWith('url("blob:'));
+        await tap('.bsort-close');
+        await tap('#bsort-dev-launch');
+        await wait(selectionImage + '.includes("blob:")', 'selection image persisted');
+        await tap('.bsort-settings');
+        await tab('selection');
+        await evaluate('document.querySelector(".bsort-config fieldset:nth-of-type(4) .bsort-actions button:last-child").click()');
+        await wait(selectionImage + ' === "none"', 'selection image removed');
+        await tab('theme');
+        await choose(0, 'linen');
+        assert.equal(await evaluate('getComputedStyle(document.querySelector(".bsort-window")).backgroundColor'), 'rgb(245, 235, 224)');
+        await evaluate(`(() => {
+            document.body.style.setProperty('--SmartThemeBlurTintColor', '#eeccaa');
+            const globalStyles = document.createElement('style');
+            globalStyles.textContent = 'button,input,select{border-radius:0;background:#f06;color:black;height:8px} input[type=checkbox]::before{content:"host"}';
+            document.head.append(globalStyles);
+        })()`);
+        await choose(0, 'inheritTheme');
+        assert.equal(await evaluate('getComputedStyle(document.querySelector(".bsort-window")).backgroundColor'), 'rgb(238, 204, 170)');
+        assert.ok(await evaluate(`[...document.querySelectorAll('.bsort-config select,.bsort-config input[type=range],.bsort-config button')]
+            .every(control => control.getBoundingClientRect().height >= 44)`));
+        await evaluate('document.querySelector(".bsort-config > button:last-child").click()');
+        assert.equal(await evaluate('getComputedStyle(document.querySelector(".bsort-window")).backgroundColor'), 'rgb(22, 39, 44)');
+        assert.equal(await state(), before);
         await tab('motion');
         await choose(0, 'slow');
         await tap('.bsort-settings');
@@ -279,7 +368,7 @@ try {
         await wait('!document.querySelector(".bsort-traveling")', 'resize cancels animation', 600);
         assert.equal(await moves(), 2);
         await call('Page.reload');
-        await wait('document.querySelectorAll(".bsort-cell").length === 26', 'reload recovery');
+        await wait('document.querySelectorAll(".bsort-cell").length === 46', 'reload recovery');
         assert.equal(await moves(), 2);
         await tap('.bsort-footer button:first-child');
         assert.equal(await moves(), 1);
@@ -300,14 +389,39 @@ try {
         assert.equal(await evaluate('document.querySelector("#bsort-title").textContent'), 'Бутылочки');
         await choose(0, 'off');
         await tab('game');
-        const hard = { ...p, empty: 1 };
-        const hardLevel = generate(hard, 211);
+        const hard = { colors: 20, layers: 8, empty: 1, mix: 'strong' };
+        const hardLevel = generate(hard, 211, { version: 1 });
         await evaluate(`
-            document.querySelector('.bsort-level-code').value = ${JSON.stringify(codeOf(hard, 211))};
+            document.querySelector('.bsort-level-code').value = ${JSON.stringify(codeOf(hard, 211, 1))};
             document.querySelector('.bsort-config .bsort-actions button:last-child').click()
         `);
         await wait('document.querySelectorAll(".bsort-cell").length === 21', '21 bottle board');
+        assert.deepEqual(JSON.parse(await state()).value.initial, hardLevel.initial);
+        assert.equal(JSON.parse(await state()).value.generatorVersion, 1);
         assert.equal(await evaluate('document.querySelector(".bsort-window").open'), true, 'dialog still open after import');
+        // The narrow Russian status must transition from one line to multiple
+        // without changing the scroll area or grid position.
+        await call('Emulation.setDeviceMetricsOverride', { width: 360, height: 900, deviceScaleFactor: 1, mobile: true });
+        await delay(80);
+        const geometry = () => evaluate(`(() => {
+            const status = document.querySelector('.bsort-status');
+            const range = document.createRange();
+            range.selectNodeContents(status);
+            const scroll = document.querySelector('.bsort-scroll');
+            return { lines: new Set([...range.getClientRects()].map(r => r.top)).size,
+                statusHeight: status.offsetHeight, gridTop: document.querySelector('.bsort-grid').getBoundingClientRect().top,
+                scrollHeight: scroll.clientHeight, scrollTop: scroll.scrollTop };
+        })()`);
+        const { lines: beforeLines, ...beforeSelection } = await geometry();
+        const selectable = hardLevel.initial.findIndex(b => b.length);
+        await clickCell(selectable);
+        const { lines: afterLines, ...afterSelection } = await geometry();
+        assert.ok(afterLines > beforeLines, 'selection status must wrap to an extra line');
+        assert.deepEqual(afterSelection, beforeSelection, 'wrapping instructions do not move the board');
+        await clickCell(selectable);
+        const { lines: clearedLines, ...clearedSelection } = await geometry();
+        assert.equal(clearedLines, beforeLines);
+        assert.deepEqual(clearedSelection, beforeSelection, 'clearing selection does not move the board');
         if (process.env.BSORT_SCREENSHOT) {
             await delay(120);
             const { data } = await call('Page.captureScreenshot', { format: 'png' });
@@ -333,8 +447,32 @@ try {
         await tap('.bsort-footer button:first-child');
         assert.equal(await state(), persisted);
         assert.ok(await evaluate('document.querySelector(".bsort-warning").textContent.includes("без сохранения")'));
+        // A loader without hooks can import the entry before adding host controls.
+        await call('Page.navigate', { url: origin + '/dev/host-fixture' });
+        await wait('location.pathname === "/dev/host-fixture" && !!document.body', 'hookless host document');
+        await evaluate(`(async () => {
+            await import('/index.js');
+            setTimeout(() => {
+                const settings = document.createElement('div');
+                settings.id = 'extensions_settings2';
+                document.body.append(settings);
+            }, 100);
+        })()`);
+        await wait('!!document.querySelector("#extensions_settings2 #bsort-settings-launch")', 'entry bootstrap and alternate host');
+        await evaluate(`(async () => {
+            const module = await import('/index.js');
+            await Promise.all([module.activate(), module.activate()]);
+        })()`);
+        assert.equal(await evaluate('document.querySelectorAll("#bsort-root, #bsort-settings-launch").length'), 2);
+        await evaluate(`(async () => (await import('/index.js')).deactivate())()`);
+        assert.equal(await evaluate('document.querySelectorAll("#bsort-root, #bsort-settings-launch").length'), 0);
+        await evaluate(`(async () => {
+            document.getElementById('extensions_settings2').remove();
+            await (await import('/index.js')).activate();
+        })()`);
+        assert.ok(await evaluate('document.querySelector("#bsort-startup-error[role=alert]").textContent.includes("Extensions")'));
         assert.equal(external.length, 0, external.join('\n'));
-        console.log('Browser checks: 5 viewports, 26/21 bottles, 15 SVG combinations, custom palette and markers, PNG resizing, save/reload, conflict, interrupted animation, rapid taps, Russian, win/undo, no external requests.');
+        console.log('Browser checks: 5 viewports, 46/21 bottles and BS1 import, 15 SVG combinations, selected PNG with alpha, UI themes and host CSS, custom palette and markers, PNG resizing, save/reload, conflict, interrupted animation, rapid taps, Russian, win/undo, wrapped status without board movement, hookless bootstrap and diagnostic, no external requests.');
     }
     assert.equal(errors.length, 0, errors.join('\n'));
 } finally {
@@ -342,5 +480,5 @@ try {
     chrome.kill();
     if (chrome.exitCode === null && chrome.signalCode === null) await once(chrome, 'exit').catch(() => {});
     if (server.listening) server.close();
-    await rm(profile, { recursive: true, force: true });
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
 }

@@ -2,9 +2,10 @@ import { button, el } from './dom.js';
 import { bottle } from './bottles.js';
 import { customUsable } from './palettes.js';
 import { backgrounds, hex, scales, shapes, speeds, styles } from '../preferences.js';
+import { fontOptions, selectionEffects, themeColors, themes } from '../ui-options.js';
 import { mixes } from '../core/game.js';
 
-const ranges = { colors: [3, 20], layers: [3, 8], empty: [1, 6] };
+const ranges = { colors: [2, 20], layers: [3, 8], empty: [1, 6] };
 const baseColors = ['#e17062', '#4bb99f', '#4281cf', '#efbe56', '#ad78ce', '#92ad47'];
 const previewLayers = [0, 1, 2, 3];
 const initialCustom = Array.from({ length: 20 }, (_, i) => baseColors[i] ??
@@ -30,11 +31,75 @@ function check(label, value, action, t) {
     return el('label', { class: 'bsort-toggle' }, input, t(label));
 }
 
+function colorField(label, value, action, t) {
+    const input = el('input', { type: 'color', value });
+    input.addEventListener('input', () => action(input.value));
+    return el('label', { class: 'bsort-field' }, t(label), input);
+}
+
+function imageField(t, upload, remove) {
+    const file = el('input', {
+        type: 'file', accept: 'image/png,image/jpeg,image/webp',
+        'aria-label': t('upload'), class: 'bsort-file-input',
+    });
+    file.addEventListener('change', async () => {
+        if (file.files[0]) await upload(file.files[0]);
+        file.value = '';
+    });
+    const picker = button(t('chooseImage'), () => file.click(), 'bsort-primary');
+    return el('div', {}, file, el('p', { class: 'bsort-secondary' }, t('upload')),
+        el('div', { class: 'bsort-actions' }, picker, button(t('deleteImage'), remove)));
+}
+
+function themeView(panel, { theme, t, changeOption, resetOption }) {
+    const change = changes => changeOption('theme', changes);
+    const pickers = new Map();
+    const preset = select('themePreset', theme.preset, [...Object.keys(themes), 'inheritTheme', 'customTheme'], value => {
+        change({ preset: value, ...themes[value] });
+        for (const [key, input] of pickers) input.value = theme[key];
+    }, t);
+    const presetInput = preset.querySelector('select');
+    const colors = themeColors.map(key => {
+        const field = colorField(key, theme[key], value => {
+            change({ preset: 'customTheme', [key]: value });
+            presetInput.value = 'customTheme';
+        }, t);
+        pickers.set(key, field.querySelector('input'));
+        return field;
+    });
+    panel.append(preset, el('div', { class: 'bsort-fields' }, ...colors),
+        el('div', { class: 'bsort-fields' },
+            range('borderOpacity', theme.borderOpacity, 0, 100, value => change({ borderOpacity: value }), t),
+            range('panelOpacity', theme.panelOpacity, 0, 100, value => change({ panelOpacity: value }), t),
+            range('radius', theme.radius, 0, 28, value => change({ radius: value }), t)),
+        select('fontLabel', theme.font, Object.keys(fontOptions), value => change({ font: value }), t),
+        button(t('resetTheme'), () => resetOption('theme')));
+}
+
+function selectionView(panel, { visual, selection, colorCount, t, changeOption, uploadImage, deleteImage, resetOption }) {
+    const change = (key, value) => changeOption('selection', { [key]: value });
+    const sample = el('div', { class: 'bsort-cell', 'aria-pressed': 'true' },
+        bottle([0, 1, 1], 4, visual, colorCount).art);
+    panel.append(el('div', { class: 'bsort-preview', 'aria-label': t('preview') }, sample),
+        check('disableEffects', !selection.enabled, value => change('enabled', !value), t),
+        check('lift', selection.lift, value => change('lift', value), t));
+    for (const effect of selectionEffects.slice(1)) {
+        const color = effect + 'Color', opacity = effect + 'Opacity';
+        panel.append(el('fieldset', {}, el('legend', {}, t(effect)), check('effectEnabled', selection[effect],
+            value => change(effect, value), t), el('div', { class: 'bsort-fields' },
+            colorField('effectColor', selection[color], value => change(color, value), t),
+            range('effectOpacity', selection[opacity], 0, 100, value => change(opacity, value), t))));
+    }
+    panel.append(el('fieldset', {}, el('legend', {}, t('selectionImage')),
+        imageField(t, file => uploadImage(file, 'selection'), () => deleteImage('selection'))),
+        button(t('resetSelection'), () => resetOption('selection')));
+}
+
 export function settingsView({ settings, t, colorCount, code, tab, chooseTab, changeGeneration, changeVisual,
-    startNew, playCode, uploadImage, deleteImage, reset, message }) {
+    startNew, playCode, uploadImage, deleteImage, reset, message, changeOption, resetOption }) {
     const { visual, generation } = settings;
     const nav = el('nav', { class: 'bsort-tabs', 'aria-label': t('settings') });
-    for (const key of ['game', 'look', 'motion']) {
+    for (const key of ['game', 'look', 'selection', 'theme', 'motion']) {
         const control = button(t(key), () => chooseTab(key));
         control.setAttribute('aria-pressed', String(tab === key));
         control.id = 'bsort-tab-' + key;
@@ -44,22 +109,26 @@ export function settingsView({ settings, t, colorCount, code, tab, chooseTab, ch
     if (tab === 'game') {
         const numeric = el('div', { class: 'bsort-fields' });
         const inputs = {};
-        for (const name of ['colors', 'layers', 'empty', 'total']) {
-            const [min, max] = ranges[name] ?? [generation.colors + 1, generation.colors + 6];
+        for (const name of ['colors', 'filled', 'layers', 'empty', 'total']) {
+            const [min, max] = name === 'colors' ? [2, Math.min(20, generation.filled)]
+                : name === 'filled' ? [generation.colors, 40]
+                : ranges[name] ?? [generation.filled + 1, generation.filled + 6];
             const input = el('input', { type: 'number', min, max, step: 1,
-                value: name === 'total' ? generation.colors + generation.empty : generation[name], inputmode: 'numeric' });
+                value: name === 'total' ? generation.filled + generation.empty : generation[name], inputmode: 'numeric' });
             inputs[name] = input;
             input.addEventListener('change', () => {
-                const previous = name === 'total' ? generation.colors + generation.empty : generation[name];
+                const previous = name === 'total' ? generation.filled + generation.empty : generation[name];
                 const n = input.value === '' ? previous : Number(input.value);
                 const normalized = Math.min(Number(input.max), Math.max(Number(input.min), Math.round(n)));
                 if (input.value === '' || n !== normalized) message('bounded');
                 else message('');
                 changeGeneration(name, normalized);
-                inputs.total.min = generation.colors + 1;
-                inputs.total.max = generation.colors + 6;
+                inputs.colors.max = Math.min(20, generation.filled);
+                inputs.filled.min = generation.colors;
+                inputs.total.min = generation.filled + 1;
+                inputs.total.max = generation.filled + 6;
                 for (const key of Object.keys(inputs)) inputs[key].value =
-                    key === 'total' ? generation.colors + generation.empty : generation[key];
+                    key === 'total' ? generation.filled + generation.empty : generation[key];
             });
             numeric.append(el('label', { class: 'bsort-field' }, t(name), input));
         }
@@ -81,6 +150,15 @@ export function settingsView({ settings, t, colorCount, code, tab, chooseTab, ch
             button(t('new'), startNew, 'bsort-primary'), el('hr'),
             el('label', { class: 'bsort-field' }, t('code'), level),
             el('div', { class: 'bsort-actions' }, copy, button(t('load'), () => playCode(level.value))));
+        return panel;
+    }
+    if (tab === 'theme') {
+        themeView(panel, { theme: settings.theme, t, changeOption, resetOption });
+        return panel;
+    }
+    if (tab === 'selection') {
+        selectionView(panel, { visual, selection: settings.selection, colorCount, t, changeOption,
+            uploadImage, deleteImage, resetOption });
         return panel;
     }
     const set = (key, redraw = false) => value => changeVisual(key, value, redraw);
@@ -130,11 +208,6 @@ export function settingsView({ settings, t, colorCount, code, tab, chooseTab, ch
         apply('solid', solid.value);
     });
     fields.append(el('label', { class: 'bsort-field' }, t('solid'), solid));
-    const file = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
-    file.addEventListener('change', async () => {
-        if (file.files[0]) await uploadImage(file.files[0]);
-        file.value = '';
-    });
     const palette = el('div', { class: 'bsort-palette' });
     function updatePalette() {
         const entries = visual.colors.map((color, i) => {
@@ -176,7 +249,7 @@ export function settingsView({ settings, t, colorCount, code, tab, chooseTab, ch
     updatePalette();
     panel.append(preview, cards('style', 'style', styles), cards('format', 'shape', shapes),
         el('fieldset', {}, el('legend', {}, t('background')), fields,
-            el('label', { class: 'bsort-field' }, t('upload'), file), button(t('deleteImage'), deleteImage),
+            imageField(t, file => uploadImage(file), () => deleteImage()),
             range('shade', visual.shade, -70, 70, value => apply('shade', value), t)),
         el('div', { class: 'bsort-fields' },
             range('glass', visual.glass, 0, 100, value => apply('glass', value), t),

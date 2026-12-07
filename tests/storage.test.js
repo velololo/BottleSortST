@@ -69,3 +69,42 @@ test('named profiles use separate localStorage and image keys', async () => {
     assert.notEqual(profileA.imageKey('same'), profileB.imageKey('same'));
     assert.deepEqual(profileStorage('default-user').keys, keys);
 });
+
+test('0.5.0 saves migrate without changing board, undo history, or appearance', () => {
+    const params = { colors: 8, empty: 2, layers: 4, mix: 'medium' };
+    const level = generate(params, 101, { version: 1 });
+    const game = start(level);
+    commit(game, ...level.certificate[0]);
+    assert.deepEqual(decode(JSON.stringify({ version: 2, value: game }), 'game').value, game);
+    const { value } = decode(JSON.stringify({ version: 2, value: {
+        generation: params, visual: { style: 'petals', shape: 'flask', markers: true },
+    } }), 'settings');
+    assert.deepEqual(value.generation, { ...params, filled: 8 });
+    assert.equal(value.visual.style, 'petals');
+    assert.equal(value.visual.markers, true);
+    assert.equal(value.theme.preset, 'lagoon');
+    assert.equal(value.selection.lift, true);
+});
+
+test('interface and selection preferences validate independently of the game', async () => {
+    const { palettes } = await import('../src/ui/palettes.js');
+    for (const colors of Object.values(palettes)) {
+        assert.equal(colors.length, 20);
+        assert.equal(new Set(colors).size, 20);
+        assert.ok(colors.every(color => /^#[0-9a-f]{6}$/.test(color)));
+    }
+    const { value } = decode(JSON.stringify({ version: 3, value: {
+        generation: { colors: 2, filled: 40, empty: 6, layers: 8, mix: 'strong' },
+        selection: { enabled: false, glow: true, frameOpacity: 200, selectionImageId: 'data:image/svg+xml,bad' },
+        theme: { preset: 'customTheme', panel: '#334455', buttonColor: 'url(file)', radius: 25, font: 'missing' },
+    } }), 'settings');
+    assert.equal(value.generation.filled, 40);
+    assert.equal(value.selection.enabled, false);
+    assert.equal(value.selection.glow, true);
+    assert.equal(value.selection.frameOpacity, 70);
+    assert.equal(value.selection.selectionImageId, '');
+    assert.equal(value.theme.panel, '#334455');
+    assert.equal(value.theme.buttonColor, '#20353b');
+    assert.equal(value.theme.radius, 25);
+    assert.equal(value.theme.font, 'systemFont');
+});

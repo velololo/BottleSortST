@@ -1,14 +1,23 @@
-import { clone, integer, mixes, pour, run, same, top, validBoard, validParams, won } from './game.js';
+import { clone, filledCount, integer, mixes, pour, run, same, top, validBoard, validLegacyParams, validParams, won } from './game.js';
 import { random, shuffle } from './random.js';
 
-export const generatorVersion = 1;
-export const codeOf = (p, seed) => `BS1-${p.colors}-${p.layers}-${p.empty}-${mixes.indexOf(p.mix)}-${seed.toString(16).padStart(8, '0')}`;
+export const generatorVersion = 2;
+
+export function codeOf(p, seed, version = generatorVersion) {
+    const suffix = `${p.layers}-${p.empty}-${mixes.indexOf(p.mix)}-${seed.toString(16).padStart(8, '0')}`;
+    return version === 1 ? `BS1-${p.colors}-${suffix}` : `BS2-${p.colors}-${filledCount(p)}-${suffix}`;
+}
 
 export function parseCode(code) {
-    const match = /^BS1-(\d{1,2})-([3-8])-([1-6])-([0-2])-([0-9a-f]{8})$/i.exec(code.trim());
+    const match = /^BS([12])-(\d{1,2})-(?:(\d{1,2})-)?([3-8])-([1-6])-([0-2])-([0-9a-f]{8})$/i.exec(code.trim());
     if (!match) return null;
-    const params = { colors: +match[1], layers: +match[2], empty: +match[3], mix: mixes[+match[4]] };
-    return validParams(params) ? { params, seed: parseInt(match[5], 16) } : null;
+    const [, format, colors, filled, layers, empty, mix, seed] = match;
+    const version = Number(format);
+    if ((version === 1) !== (filled === undefined)) return null;
+    const params = { colors: +colors, layers: +layers, empty: +empty, mix: mixes[+mix] };
+    if (version === 2) params.filled = +filled;
+    const valid = version === 1 ? validLegacyParams : validParams;
+    return valid(params) ? { params, seed: parseInt(seed, 16), version } : null;
 }
 
 // Move backwards from b into a, then require the actual forward move to restore both strands.
@@ -36,6 +45,29 @@ function cycle(board, indices, buffer, count, layers) {
     return { board: next, moves };
 }
 
+// Each ring has distinct top colors. Reuse the same empty buffer between rings.
+function reverseRings(board, indices, buffer, count, layers) {
+    const byColor = new Map();
+    for (const index of indices) {
+        const color = top(board[index]);
+        if (!byColor.has(color)) byColor.set(color, []);
+        byColor.get(color).push(index);
+    }
+    let moves = [];
+    while (byColor.size > 1) {
+        const ring = Array.from(byColor, ([color, bottles]) => {
+            const index = bottles.pop();
+            if (!bottles.length) byColor.delete(color);
+            return index;
+        });
+        const step = cycle(board, ring, buffer, count, layers);
+        if (!step) return null;
+        board = step.board;
+        moves = step.moves.concat(moves);
+    }
+    return { board, moves };
+}
+
 export function verify(board, params, moves) {
     if (!validBoard(board, params, true) || won(board, params.layers)) return false;
     for (const [from, to] of moves) {
@@ -51,15 +83,24 @@ export function mixingScore(board) {
         bottle.filter((color, i) => i > 0 && color !== bottle[i - 1]).length, 0);
 }
 
-export function generate(params, seed, { fallbackOnly = false } = {}) {
-    if (!validParams(params) || !integer(seed, 0, 0xffffffff)) throw new RangeError('Invalid level');
+export function generate(params, seed, { fallbackOnly = false, version = generatorVersion } = {}) {
+    const legacy = version === 1;
+    if ((version !== 1 && version !== generatorVersion) ||
+        !(legacy ? validLegacyParams(params) : validParams(params)) || !integer(seed, 0, 0xffffffff)) throw new RangeError('Invalid level');
     const { colors, layers, empty, mix } = params;
     const next = random(seed);
-    const solved = shuffle(Array.from({ length: colors + empty }, (_, i) =>
-        i < colors ? Array(layers).fill(i) : []), next);
+    const filled = filledCount(params);
+    const order = Array.from({ length: colors }, (_, i) => i);
+    // Rotate the remainder among colors using the seed. BS1 keeps its exact PRNG sequence.
+    if (!legacy) shuffle(order, next);
+    const solved = shuffle(Array.from({ length: filled + empty }, (_, i) =>
+        i < filled ? Array(layers).fill(order[i % colors]) : []), next);
     const full = [], buffers = [];
     solved.forEach((b, i) => (b.length ? full : buffers).push(i));
-    const fallback = cycle(solved, shuffle(full.slice(), next), buffers[0], 1 + next(layers - 1), layers);
+    const indices = shuffle(full.slice(), next);
+    const portion = 1 + next(layers - 1);
+    const fallback = legacy ? cycle(solved, indices, buffers[0], portion, layers)
+        : reverseRings(solved, indices, buffers[0], portion, layers);
     if (!fallback || !verify(fallback.board, params, fallback.moves)) throw new Error('Invalid fallback');
     let best = fallback, bestScore = mixingScore(best.board);
     let candidate = { board: solved, moves: [] };
@@ -70,6 +111,10 @@ export function generate(params, seed, { fallbackOnly = false } = {}) {
     for (let attempt = 0; !fallbackOnly && attempt < attempts; attempt++) {
         if (attempt % 14 === 0) candidate = { board: solved, moves: [] };
         const count = 1 + next(attempt % 14 === 0 && mix !== 'light' ? layers - 2 : layers - 1);
+        if (!legacy && attempt % 14 === 0) {
+            const step = reverseRings(solved, shuffle(full.slice(), next), buffers[next(buffers.length)], count, layers);
+            if (step) candidate = step;
+        }
         const distinct = new Set();
         const eligible = shuffle(full.slice(), next).filter(i => {
             const bottle = candidate.board[i], color = top(bottle);
@@ -92,5 +137,5 @@ export function generate(params, seed, { fallbackOnly = false } = {}) {
         }
     }
     if (!verify(best.board, params, best.moves)) best = fallback;
-    return { initial: clone(best.board), certificate: best.moves, seed, params: { ...params }, generatorVersion };
+    return { initial: clone(best.board), certificate: best.moves, seed, params: { ...params }, generatorVersion: version };
 }

@@ -2,7 +2,7 @@ import { validGame } from './core/history.js';
 import { sanitize } from './preferences.js';
 
 export const keys = { game: 'bsort:game', settings: 'bsort:settings' };
-const schema = 2;
+const schema = 3;
 
 export function profileStorage(handle) {
     const scope = handle && handle !== 'default-user' ? encodeURIComponent(handle) + ':' : '';
@@ -16,7 +16,7 @@ export function decode(raw, kind) {
     if (raw === null) return { value: kind === 'settings' ? sanitize() : null };
     try {
         const { version, value } = JSON.parse(raw);
-        if (version !== 1 && version !== schema) throw new Error('schema');
+        if (version !== 1 && version !== 2 && version !== schema) throw new Error('schema');
         if (kind === 'settings' && value && typeof value === 'object' && !Array.isArray(value)) {
             return { value: sanitize(value, version === 1) };
         }

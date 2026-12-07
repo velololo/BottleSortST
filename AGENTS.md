@@ -7,7 +7,7 @@ Build and maintain a local, aesthetic Water Sort game as a third-party SillyTave
 ## Non-negotiable boundaries
 
 - No LLM, chat generation, prompt injection, API keys, chat metadata, network services, remote assets, telemetry, server plugin, or backend. Normal ST local loading of installed static extension files is allowed.
-- Target SillyTavern 1.19.x, desktop and Android/Termux. Verify integration against actual versioned source; do not invent ST APIs or claim compatibility based on a standalone mock.
+- Target SillyTavern 1.18.x and 1.19.x, desktop and Android/Termux. Detect integration capabilities instead of gating by client version. Verify integration against actual versioned source; do not invent ST APIs or claim compatibility based on a standalone mock.
 - Standard Git-installable UI extension with a valid root `manifest.json`, no user-side npm install/build. Vanilla JS ES modules, SVG, scoped CSS. Dev-only tools may be used for testing.
 - Keep game engine, generator, storage, ST adapter, rendering and animations separate. No globals except strictly necessary documented ST access. Namespace selectors, local storage keys and DOM IDs; avoid altering global ST state or styles.
 - Game rules: same top color or empty destination; transfer maximal contiguous top run up to free capacity. Never lose, duplicate or reorder layers incorrectly. Completed bottles are not logically locked. Undo must restore the exact previous state.
@@ -36,7 +36,7 @@ Build and maintain a local, aesthetic Water Sort game as a third-party SillyTave
 ## Reporting and version control
 
 - State what changed, how to install, what was tested (commands and outcomes), what was not tested, known limitations and remaining requirements. Never fabricate passing tests, screenshots or ST/Android verification.
-- Use small logical changes where possible. Do not force-push, publish releases, deploy, change licenses/ownership, or modify unrelated repos unless explicitly authorized. Follow the user's repository/branch workflow. Do not hardcode a guessed GitHub username or repository URL.
+- Use small logical changes where possible. Do not force-push, publish releases, deploy, change licenses/ownership, or modify unrelated repos unless explicitly authorized. Follow the user's repository/branch workflow. After implementation and successful checks, merge the tested Pull Request into main as authorized by the repository owner. Do not hardcode a guessed GitHub username or repository URL.
 - Prefer fixing issues over disabling tests. If the spec is ambiguous, choose a conservative reversible default, document the choice and continue; do not silently reduce mandatory scope.
 
 References: `SPECIFICATION.md`; https://docs.sillytavern.app/for-contributors/writing-extensions/ ; https://github.com/SillyTavern/SillyTavern
