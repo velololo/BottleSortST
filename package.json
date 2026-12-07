@@ -1,0 +1,10 @@
+{
+  "name": "sillytavern-bottle-sort",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "test:browser": "node dev/browser-check.js"
+  }
+}

@@ -1,0 +1,346 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve, extname, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { once } from 'node:events';
+import { generate, codeOf } from '../src/core/generator.js';
+
+const root = resolve(import.meta.dirname, '..');
+const mime = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
+const server = createServer(async (req, res) => {
+    try {
+        const pathname = new URL(req.url, 'http://localhost').pathname;
+        const path = resolve(root, '.' + pathname + (pathname.endsWith('/') ? 'index.html' : ''));
+        if (!path.startsWith(root + sep)) return res.writeHead(404).end();
+        const data = await readFile(path);
+        res.writeHead(200, { 'Content-Type': mime[extname(path)] ?? 'application/octet-stream' }).end(data);
+    } catch { res.writeHead(404).end(); }
+});
+const st = process.env.BSORT_ST_URL;
+if (!st) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+}
+const origin = st ? new URL(st).origin : `http://127.0.0.1:${server.address().port}`;
+const profile = await mkdtemp(join(tmpdir(), 'bsort-browser-'));
+const chrome = spawn(process.env.CHROMIUM || 'chromium', [
+    '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking',
+    '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
+], { stdio: 'ignore' });
+
+async function eventually(fn, label, timeout = 10000) {
+    const until = Date.now() + timeout;
+    while (Date.now() < until) {
+        const result = await fn();
+        if (result) return result;
+        await delay(45);
+    }
+    throw new Error('Timed out: ' + label);
+}
+let browser;
+const errors = [], external = [];
+try {
+    const port = await eventually(async () => {
+        try { return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; }
+        catch { return false; }
+    }, 'Chromium DevTools port');
+    const base = `http://127.0.0.1:${port}`;
+    const targets = await (await fetch(base + '/json/list')).json();
+    const clients = [];
+    async function peer(url) {
+        const socket = new WebSocket(url);
+        clients.push(socket);
+        await once(socket, 'open');
+        let id = 0;
+        const pending = new Map(), listeners = new Map();
+        socket.addEventListener('message', ({ data }) => {
+            const response = JSON.parse(data);
+            if (response.id) {
+                pending.get(response.id)?.(response);
+                pending.delete(response.id);
+            } else listeners.get(response.method)?.(response.params);
+        });
+        return {
+            on(method, fn) { listeners.set(method, fn); },
+            call(method, params = {}) {
+                const request = ++id;
+                return new Promise((resolve, reject) => {
+                    pending.set(request, data => data.error ? reject(new Error(data.error.message)) : resolve(data.result));
+                    socket.send(JSON.stringify({ id: request, method, params }));
+                });
+            },
+        };
+    }
+    browser = clients;
+    const client = await peer(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
+    const { call } = client;
+    async function evaluate(expression, session = client) {
+        const result = await session.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+        if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+        return result.result.value;
+    }
+    async function tap(selector) {
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    }
+    async function pointer(selector) {
+        const point = await wait(`(() => {
+            const node = document.querySelector(${JSON.stringify(selector)});
+            if (!node) return null;
+            node.scrollIntoView({ block: 'center', inline: 'nearest' });
+            const r = node.getBoundingClientRect();
+            const x = r.x + r.width / 2, y = r.y + r.height / 2;
+            return node.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+        })()`, 'reachable control ' + selector, 4000);
+        for (const type of ['mousePressed', 'mouseReleased']) {
+            await call('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
+        }
+    }
+    const wait = (expression, label, timeout) => eventually(() => evaluate(expression), label, timeout);
+    const moves = () => evaluate('JSON.parse(localStorage.getItem("bsort:game")).value.history.length');
+    const state = () => evaluate('localStorage.getItem("bsort:game")');
+    const clickCell = i => tap(`.bsort-cell:nth-child(${i + 1})`);
+    const tab = name => tap('#bsort-tab-' + name);
+    const choose = (index, value) => evaluate(`
+        (() => { const input = document.querySelectorAll('.bsort-config select')[${index}];
+        input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const press = async key => {
+        await call('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: key === 'Escape' ? 27 : 13 });
+        await call('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key });
+    };
+    client.on('Runtime.exceptionThrown', ({ exceptionDetails }) => {
+        errors.push(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    });
+    client.on('Network.requestWillBeSent', ({ request: { url } }) => {
+        if (!url.startsWith(origin + '/') && !/^(data:|blob:)/.test(url)) external.push(url);
+    });
+    await Promise.all(['Runtime.enable', 'Network.enable', 'Page.enable'].map(method => call(method)));
+    await call('Page.navigate', { url: st || origin + '/dev/' });
+    if (st) {
+        const install = process.env.BSORT_INSTALL_URL;
+        if (install) {
+            await wait('!!document.getElementById("extensionsMenuButton") && !document.querySelector("dialog[open]")', 'SillyTavern ready for Git installation', 60000);
+            const installing = evaluate(`(async () =>
+                (await import('/scripts/extensions.js')).installExtension(${JSON.stringify(install)}, false))()`);
+            await wait('!!document.querySelector("dialog[open] .popup-button-ok")', 'ST third-party installation confirmation');
+            await pointer('dialog[open] .popup-button-ok');
+            assert.equal(await installing, true, 'ST Git installation returned success');
+            const previousDocument = await evaluate('performance.timeOrigin');
+            await call('Page.reload');
+            await wait(`performance.timeOrigin !== ${previousDocument}`, 'new document after installation');
+            console.log('SillyTavern Git installation via native installer and reload passed.');
+        }
+        await wait('document.querySelectorAll("#bsort-wand-launch").length === 1', 'actual ST manifest activation', 60000);
+        await wait('!document.querySelector("dialog[open]")', 'SillyTavern finished startup', 60000);
+        const script = await evaluate('Array.from(document.scripts).find(s => s.src.endsWith("/SillyTavern-BottleSort/index.js"))?.src');
+        assert.ok(script, 'ST loaded the static entry module');
+        await evaluate(`(async () => { const module = await import(${JSON.stringify(script)});
+            await module.activate(); await module.activate(); })()`);
+        assert.equal(await evaluate('document.querySelectorAll("#bsort-wand-launch").length'), 1);
+        await wait('document.querySelector("#extensionsMenuButton")?.getBoundingClientRect().width > 0', 'native wand visible');
+        await pointer('#extensionsMenuButton');
+        await wait('document.querySelector("#bsort-wand-launch").getBoundingClientRect().width > 0', 'native menu visible');
+        await pointer('#bsort-wand-launch');
+        await wait('document.querySelectorAll(".bsort-cell").length === 10', 'initial ST board');
+        await pointer('.bsort-close');
+        assert.equal(await evaluate('document.querySelector(".bsort-window").open'), false);
+        assert.equal(await evaluate('document.activeElement.id'), 'extensionsMenuButton');
+        assert.equal(await evaluate('!!document.querySelector("#extensions_settings #bsort-settings-launch")'), true);
+        await pointer('#extensions-settings-button .drawer-toggle');
+        await wait('document.querySelector("#bsort-settings-launch").getBoundingClientRect().width > 0', 'ST extensions settings visible');
+        await pointer('#bsort-settings-launch');
+        assert.equal(await evaluate('document.querySelector(".bsort-window").open'), true);
+        for (const theme of ['Dark Lite', 'Azure']) {
+            await evaluate(`(() => {
+                const themes = document.getElementById('themes');
+                themes.value = ${JSON.stringify(theme)};
+                if (themes.value !== ${JSON.stringify(theme)}) throw new Error('Missing built-in theme');
+                themes.dispatchEvent(new Event('change', { bubbles: true }));
+            })()`);
+            assert.equal(await evaluate('getComputedStyle(document.querySelector(".bsort-window")).backgroundColor'), 'rgb(22, 39, 44)');
+        }
+        await press('Escape');
+        assert.equal(await evaluate('document.activeElement.id'), 'bsort-settings-launch');
+        await evaluate(`(async () => (await import(${JSON.stringify(script)})).deactivate())()`);
+        assert.equal(await evaluate('!!document.querySelector("#bsort-root, #bsort-wand-launch, #bsort-settings-launch")'), false);
+        assert.equal(await evaluate('typeof SillyTavern.getContext().getCurrentLocale'), 'function');
+        console.log('SillyTavern live smoke: native module loader, wand and settings launchers, game worker, two built-in themes, idempotency, cleanup.');
+    } else {
+        await wait('document.querySelectorAll(".bsort-cell").length === 10', 'initial board');
+        await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await wait('document.querySelector(".bsort-window").dataset.bsortStill === "true"', 'live reduced-motion preference');
+        const p = { colors: 20, empty: 6, layers: 8, mix: 'strong' };
+        const level = generate(p, 177);
+        await tap('.bsort-settings');
+        await evaluate(`(() => {
+            const inputs = document.querySelectorAll('.bsort-config input[type=number]');
+            inputs[0].value = '20'; inputs[0].dispatchEvent(new Event('change'));
+            if (inputs[3].value !== '22' || inputs[3].min !== '21') throw new Error('Color / bottle count sync');
+            inputs[3].value = '21'; inputs[3].dispatchEvent(new Event('change'));
+            if (inputs[2].value !== '1') throw new Error('Bottle / empty count sync');
+        })()`);
+        const generated = performance.now();
+        await evaluate(`
+            document.querySelector('.bsort-level-code').value = ${JSON.stringify(codeOf(p, 177))};
+            document.querySelector('.bsort-config .bsort-actions button:last-child').click()
+        `);
+        await wait('document.querySelectorAll(".bsort-cell").length === 26', '26 bottle board');
+        console.log(`Maximum board worker + render + polling: ${Math.round(performance.now() - generated)} ms`);
+        assert.deepEqual(JSON.parse(await state()).value.initial, level.initial);
+        assert.equal(await evaluate('document.querySelector(".bsort-window").dataset.bsortStill'), 'true');
+        await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+        for (const [width, height] of [[360, 800], [390, 844], [844, 390], [768, 1024], [1920, 1080]]) {
+            await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 1000 });
+            await delay(80);
+            const layout = await evaluate(`(() => {
+                const scroll = document.querySelector('.bsort-scroll');
+                const buttons = [...document.querySelectorAll('.bsort-close,.bsort-settings,.bsort-footer button')];
+                return { width: scroll.scrollWidth, client: scroll.clientWidth, fit: buttons.every(button => {
+                    const r = button.getBoundingClientRect();
+                    return r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.width >= 44 && r.height >= 44;
+                }), taps: [...document.querySelectorAll('.bsort-cell')].every(b => b.offsetWidth >= 44 && b.offsetHeight >= 44) };
+            })()`);
+            assert.equal(layout.width, layout.client, 'board horizontal overflow at ' + width);
+            assert.ok(layout.fit && layout.taps, 'controls fit at ' + width);
+        }
+        await tap('.bsort-settings');
+        await tab('look');
+        const before = await state();
+        for (let style = 1; style <= 5; style++) for (let shape = 1; shape <= 3; shape++) {
+            await tap(`.bsort-cards:nth-child(n) button:nth-child(${style})`);
+            await tap(`.bsort-config fieldset:nth-of-type(2) button:nth-child(${shape})`);
+            await tap('.bsort-settings');
+            const visuals = await evaluate(`(() => {
+                const ids = [...document.querySelectorAll('.bsort-cell [id]')].map(x => x.id);
+                return { count: ids.length, unique: ids.length === new Set(ids).size,
+                refs: [...document.querySelectorAll('.bsort-cell [clip-path]')].every(node => !!document.getElementById(node.getAttribute('clip-path').slice(5, -1))) };
+            })()`);
+            assert.ok(visuals.unique && visuals.refs && visuals.count === 372);
+            assert.equal(await state(), before);
+            await tap('.bsort-settings');
+        }
+
+        await evaluate('document.querySelectorAll(".bsort-toggle input")[2].click()');
+        assert.ok(await evaluate('document.querySelector(".bsort-status").textContent.includes("built-in palette")'));
+        await evaluate(`(() => {
+            for (let i = 0; i < 20; i++) document.querySelector('.bsort-palette .bsort-actions button:first-child').click();
+            const swatch = document.querySelector('.bsort-swatch input[type=text]');
+            swatch.value = '#ff7733'; swatch.dispatchEvent(new Event('change'));
+            document.querySelector('.bsort-toggle input').click();
+        })()`);
+        await tap('.bsort-settings');
+        assert.equal(await evaluate('document.querySelectorAll(".bsort-cell text").length'), 160);
+        assert.ok(await evaluate(`!!document.querySelector('.bsort-cell [stop-color="#ff7733"]')`));
+        assert.equal(await state(), before);
+        await tap('.bsort-settings');
+
+        // Import a generated PNG via the same file input used on Android.
+        await evaluate(`(async () => {
+            const canvas = Object.assign(document.createElement('canvas'), { width: 2000, height: 300 });
+            const context = canvas.getContext('2d'); context.fillStyle = '#5c8777'; context.fillRect(0, 0, 2000, 300);
+            const blob = await new Promise(resolve => canvas.toBlob(resolve));
+            const files = new DataTransfer(); files.items.add(new File([blob], 'local.png', { type: 'image/png' }));
+            const input = document.querySelector('.bsort-config input[type=file]');
+            input.files = files.files; input.dispatchEvent(new Event('change'));
+        })()`);
+        await wait('document.querySelector(".bsort-window").style.getPropertyValue("--bsort-image").includes("blob:")', 'background loaded');
+        assert.equal(await evaluate(`(async () => {
+            const id = JSON.parse(localStorage.getItem('bsort:settings')).value.visual.imageId;
+            const blob = await (await import('/src/storage.js')).getImage(id);
+            const bitmap = await createImageBitmap(blob); const width = bitmap.width; bitmap.close(); return width;
+        })()`), 1920);
+        await tap('.bsort-close');
+        await tap('#bsort-dev-launch');
+        await wait('document.querySelector(".bsort-window").style.getPropertyValue("--bsort-image").includes("blob:")', 'background restored after reopen');
+        await tap('.bsort-settings');
+        await evaluate('Array.from(document.querySelectorAll(".bsort-config fieldset:nth-of-type(3) button")).at(-1).click()');
+        await wait('document.querySelector(".bsort-window").dataset.bsortBackground === "dark"', 'background deletion');
+        await tab('motion');
+        await choose(0, 'slow');
+        await tap('.bsort-settings');
+        const [from, to] = level.certificate[0];
+        await pointer(`.bsort-cell:nth-child(${from + 1})`);
+        await pointer(`.bsort-cell:nth-child(${to + 1})`);
+        await wait('!!document.querySelector(".bsort-traveling")', 'animated bottle');
+        for (let i = 0; i < 10; i++) await clickCell(i);
+        assert.equal(await moves(), 1);
+        await tap('.bsort-close');
+        assert.equal(await evaluate('document.querySelector(".bsort-effects").childElementCount'), 0);
+        assert.equal(await evaluate('document.activeElement.id'), 'bsort-dev-launch');
+        await tap('#bsort-dev-launch');
+        assert.equal(await moves(), 1);
+        const secondMove = level.certificate[1];
+        await clickCell(secondMove[0]);
+        await clickCell(secondMove[1]);
+        await wait('!!document.querySelector(".bsort-traveling")', 'second animated bottle');
+        await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+        await wait('!document.querySelector(".bsort-traveling")', 'resize cancels animation', 600);
+        assert.equal(await moves(), 2);
+        await call('Page.reload');
+        await wait('document.querySelectorAll(".bsort-cell").length === 26', 'reload recovery');
+        assert.equal(await moves(), 2);
+        await tap('.bsort-footer button:first-child');
+        assert.equal(await moves(), 1);
+        assert.equal(await evaluate('document.querySelector(".bsort-window").open'), true, 'Escape only closes the top modal');
+        await tap('.bsort-footer button:nth-child(2)');
+        await wait('document.querySelector(".bsort-question").open', 'restart confirmation');
+        await press('Escape');
+        await wait('!document.querySelector(".bsort-question").open', 'Escape closes confirmation');
+        assert.equal(await moves(), 1);
+        assert.equal(await evaluate('document.querySelector(".bsort-window").open'), true, 'Escape only closes the top modal');
+        await tap('.bsort-footer button:nth-child(2)');
+        await tap('.bsort-question .bsort-primary');
+        assert.equal(await moves(), 0);
+
+        await tap('.bsort-settings');
+        await tab('motion');
+        await choose(1, 'ru');
+        assert.equal(await evaluate('document.querySelector("#bsort-title").textContent'), 'Бутылочки');
+        await choose(0, 'off');
+        await tab('game');
+        const hard = { ...p, empty: 1 };
+        const hardLevel = generate(hard, 211);
+        await evaluate(`
+            document.querySelector('.bsort-level-code').value = ${JSON.stringify(codeOf(hard, 211))};
+            document.querySelector('.bsort-config .bsort-actions button:last-child').click()
+        `);
+        await wait('document.querySelectorAll(".bsort-cell").length === 21', '21 bottle board');
+        assert.equal(await evaluate('document.querySelector(".bsort-window").open'), true, 'dialog still open after import');
+        if (process.env.BSORT_SCREENSHOT) {
+            await delay(120);
+            const { data } = await call('Page.captureScreenshot', { format: 'png' });
+            await writeFile(process.env.BSORT_SCREENSHOT, Buffer.from(data, 'base64'));
+        }
+        for (const [a, b] of hardLevel.certificate) { await clickCell(a); await clickCell(b); }
+        assert.ok(await evaluate('document.querySelector(".bsort-grid").classList.contains("bsort-won")'));
+        assert.equal(await moves(), hardLevel.certificate.length);
+        await tap('.bsort-footer button:first-child');
+        assert.ok(await evaluate('!document.querySelector(".bsort-grid").classList.contains("bsort-won")'));
+        const other = await (await fetch(base + '/json/new?about:blank', { method: 'PUT' })).json();
+        const second = await peer(other.webSocketDebuggerUrl);
+        await second.call('Page.navigate', { url: origin + '/dev/' });
+        await eventually(() => evaluate('document.querySelectorAll(".bsort-cell").length === 21', second), 'second tab');
+        await evaluate('document.querySelector(".bsort-footer button:first-child").click()', second);
+        await wait('document.querySelectorAll(".bsort-warning button").length === 2', 'cross-tab conflict');
+        await tap('.bsort-warning button:first-child');
+        assert.equal(await moves(), hardLevel.certificate.length - 2);
+        await evaluate('document.querySelector(".bsort-footer button:first-child").click()', second);
+        await wait('document.querySelectorAll(".bsort-warning button").length === 2', 'second conflict');
+        await tap('.bsort-warning button:nth-child(2)');
+        const persisted = await state();
+        await tap('.bsort-footer button:first-child');
+        assert.equal(await state(), persisted);
+        assert.ok(await evaluate('document.querySelector(".bsort-warning").textContent.includes("без сохранения")'));
+        assert.equal(external.length, 0, external.join('\n'));
+        console.log('Browser checks: 5 viewports, 26/21 bottles, 15 SVG combinations, custom palette and markers, PNG resizing, save/reload, conflict, interrupted animation, rapid taps, Russian, win/undo, no external requests.');
+    }
+    assert.equal(errors.length, 0, errors.join('\n'));
+} finally {
+    browser?.forEach(socket => socket.close());
+    chrome.kill();
+    if (chrome.exitCode === null && chrome.signalCode === null) await once(chrome, 'exit').catch(() => {});
+    if (server.listening) server.close();
+    await rm(profile, { recursive: true, force: true });
+}

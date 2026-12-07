@@ -1,0 +1,17 @@
+{
+  "display_name": "Bottle Sort / Бутылочки",
+  "loading_order": 90,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Bottle Sort contributors",
+  "version": "0.5.0",
+  "minimum_client_version": "1.19.0",
+  "auto_update": false,
+  "hooks": {
+    "activate": "activate",
+    "disable": "deactivate",
+    "delete": "deactivate"
+  }
+}
