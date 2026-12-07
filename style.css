@@ -173,12 +173,19 @@
 @keyframes bsort-polish { 35% { filter: brightness(1.34); } }
 #bsort-root [data-bsort-still=true] .bsort-cell .bsort-bottle,
 #bsort-root [data-bsort-still=true] .bsort-grid { transition: none; animation: none; }
+/* Reserve space for changing instructions so the centered board never jumps. */
 #bsort-root .bsort-status {
     flex: none;
     padding: 7px 20px;
-    min-height: 32px;
+    block-size: calc(2.9em + 14px);
+    min-height: 0;
+    display: grid;
+    align-content: safe center;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
     color: var(--bsort-muted);
     font-size: 13px;
+    line-height: 1.45;
     text-align: center;
 }
 #bsort-root .bsort-footer {
@@ -322,7 +329,7 @@
     #bsort-root .bsort-settings { padding-inline: 7px; font-size: 13px; }
     #bsort-root .bsort-footer button { flex: 1 1 auto; padding-inline: 5px; }
     #bsort-root .bsort-playfield { padding: 13px 10px; }
-    #bsort-root .bsort-status { padding: 5px 10px; min-height: 28px; }
+    #bsort-root .bsort-status { padding: 5px 10px; block-size: calc(4.35em + 10px); }
     #bsort-root .bsort-config { padding: 13px 10px; }
     #bsort-root .bsort-grid { gap: 8px 5px; --bsort-cell-width: var(--bsort-mobile-cell, 62px); --bsort-art-width: var(--bsort-mobile-art, 64px); }
 }
