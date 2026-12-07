@@ -117,7 +117,15 @@ export async function resizeImage(file) {
 
 export const getImage = async (key = 'current') => {
     const blob = await imageTransaction('readonly', store => store.get(key));
-    return blob instanceof Blob && imageTypes.includes(blob.type) && await signature(blob) ? blob : null;
+    if (!(blob instanceof Blob) || !imageTypes.includes(blob.type) || !(await signature(blob))) return null;
+    // A valid header alone does not guarantee that the stored file can be displayed.
+    try {
+        const bitmap = await createImageBitmap(blob);
+        bitmap.close();
+        return blob;
+    } catch {
+        return null;
+    }
 };
 export const putImage = (blob, key = 'current') => imageTransaction('readwrite', store => blob
     ? store.put(blob, key) : store.delete(key));
